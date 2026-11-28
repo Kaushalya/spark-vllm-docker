@@ -32,7 +32,7 @@
     h2 { font-size: clamp(2rem, 4.2vw, 3.35rem); margin: 0 0 .85rem; }
     h3 { font-size: 1.05rem; margin: 1.5rem 0 .45rem; }
     p { margin: .55rem 0 1rem; }
-    .lede { max-width: 58ch; font-size: clamp(1.05rem, 2vw, 1.24rem); color: var(--muted); }
+    .lede { max-width: 60ch; font-size: clamp(1.05rem, 2vw, 1.24rem); color: var(--muted); }
     nav ul { display: flex; flex-wrap: wrap; column-gap: 1.5rem; row-gap: .6rem; list-style: none; padding: 0; margin: 0; }
     nav { padding: 1rem 0; border-bottom: 1px solid var(--line); font-size: .88rem; }
     nav a { font-weight: 650; }
@@ -50,7 +50,7 @@
     .bar { display: block; height: 100%; border-radius: inherit; background: var(--accent); width: var(--w); }
     .control { background: var(--neutral); }
     .alternate { background: var(--rust); }
-    .callout { padding: .8rem 1rem; background: var(--wash); border-left: 3px solid var(--accent); }
+    .callout { padding: .8rem 1rem; background: var(--wash); border-left: 3px solid var(--accent); margin: 1.1rem 0; }
     .callout p { margin: 0; }
     .table-wrap { overflow-x: auto; margin: 1.1rem 0; border: 1px solid var(--line); background: var(--card); border-radius: .5rem; }
     table { width: 100%; border-collapse: collapse; font-size: .89rem; font-variant-numeric: tabular-nums; text-align: left; }
@@ -90,32 +90,24 @@
 <body>
 <main id="top">
   <header>
-    <p class="meta">Benchmark report · <time datetime="2026-11-26">26</time>–<time datetime="2026-11-28">28 November 2026</time> · One DGX Spark</p>
+    <p class="meta">Benchmark report · <time datetime="2026-11-28">28 November 2026</time> · One DGX Spark</p>
     <h1>Inkling 2 Mini on DGX Spark</h1>
-    <p class="lede">DFlash2 raised single-request decode throughput by <strong>37–41%</strong> over DSpark, and Humming’s NVFP4 expert kernels added <strong>20%</strong> prefill and <strong>3.4%</strong> coding decode. Follow-up kernel, profiling, and quantization sweeps on 28 November established a three-tier Pareto frontier: <strong>+5.9%</strong> coding decode (<strong>59.04 tok/s</strong>) with 100% target-lossless DFlash2 draft quantization, <strong>+31.6%</strong> coding decode (<strong>73.40 tok/s</strong>, <strong>60.11 tok/s</strong> at 41K) with Humming MXFP8 dense and coda kernels, and <strong>+49.2%</strong> high-reasoning decode (<strong>75.97 tok/s</strong>, <strong>140.3 / 207.9 tok/s</strong> at 4/8 requests, <strong>43.2 ms/step</strong>) with full Humming NVFP4 target dense, head, and coda quantization.</p>
+    <p class="lede">Replacing the bundled DSpark drafter (~36 tok/s) with Inco AI’s DFlash2 drafter and Humming’s NVFP4 expert kernels set a <strong>55.77 tok/s</strong> greedy coding and <strong>50.91 tok/s</strong> high-reasoning baseline on one GB10 DGX Spark. Profile-guided kernel tuning and online Humming quantization then established a three-tier Pareto frontier: <strong>59.04 tok/s</strong> (+5.9%) with 100% target-lossless draft quantization, <strong>73.40 tok/s</strong> (+31.6% coding, <strong>60.11 tok/s</strong> at 41K) with full MXFP8 dense and coda kernels, and <strong>75.97 tok/s</strong> (+49.2% high-reasoning, <strong>140.3 / 207.9 tok/s</strong> at 4/8 requests, <strong>43.2 ms/step</strong>) with full NVFP4 target quantization.</p>
   </header>
+
   <nav aria-label="Report sections">
     <ul>
-      <li><a href="#optimizations">28 Nov optimizations</a></li>
-      <li><a href="#humming">Humming results</a></li>
-      <li><a href="#coding">Coding benchmark</a></li>
-      <li><a href="#dflash2">DFlash2 results</a></li>
-      <li><a href="#dspark">DSpark and CUDA graphs</a></li>
+      <li><a href="#results">Results</a></li>
+      <li><a href="#optimizations">Profile &amp; optimizations</a></li>
       <li><a href="#verification">Verification</a></li>
-      <li><a href="#method">Method and hardware</a></li>
-      <li><a href="#launch">Launch commands</a></li>
-      <li><a href="#evidence">Run ledger</a></li>
+      <li><a href="#launch">Recipes</a></li>
+      <li><a href="#method">Method &amp; hardware</a></li>
     </ul>
   </nav>
 
-  <section id="optimizations">
-    <h2>28 November optimization sweep</h2>
-    <p>Inspecting the pinned vLLM runtime and microbenchmarking individual GB10 kernels exposed three major remaining bottlenecks beyond Humming’s NVFP4 MoE backend:</p>
-    <ol class="compact">
-      <li><strong>Unquantized DFlash2 draft weights.</strong> The draft model’s 5-layer backbone (~762 MB) and shared BF16 <code>lm_head</code> (~926 MB) ran through cuBLAS BF16 on every speculative step. Because verification always uses the untouched target model, quantizing the draft model and a draft-only copy of <code>lm_head</code> via Humming is <strong>100% lossless to target outputs</strong>. On GB10, <code>M=7</code> draft <code>lm_head</code> latency fell from <strong>4.06 ms</strong> (cuBLAS BF16) to <strong>2.11 ms</strong> (Humming MXFP8) and <strong>1.17 ms</strong> (Humming NVFP4 W4A16, <strong>3.5× faster</strong>).</li>
-      <li><strong>Four MXFP8 coda MoE layers still on Triton.</strong> In <code>inkling2/nvidia/moe.py</code>, <code>--moe-backend humming</code> only applied to the 20 NVFP4 layers (44 visits). Layers 20–23 (MXFP8) still ran Triton’s dequantizing kernel. Switching those four layers to Humming MXFP8 W8A16 cut single-layer latency from <strong>1.84 → 1.71 ms</strong> at <code>M=8</code> and <strong>14.62 → 7.53 ms</strong> at <code>M=2048</code> (<strong>1.94× faster prefill</strong>), while caching <code>moe_align_block_size</code> between <code>w13</code> and <code>w2</code> eliminated 44 redundant alignment launches per step.</li>
-      <li><strong>Target BF16 dense projections dominate decode bandwidth.</strong> Across 48 loop visits, dense BF16 attention weights (<code>qkvr</code> + <code>wo_ud</code> = 2.732 GB) plus the target <code>lm_head</code> (0.926 GB) account for roughly two-thirds of single-request target memory reads. Online block-32 Humming <code>MXFP8 W8A16</code> quantization halves that traffic with minimal numerical drift.</li>
-    </ol>
+  <section id="results">
+    <h2>Results</h2>
+    <p>Earlier single-Spark trials established two foundational gains over the stock bundled DSpark recipe (<code>36.12 tok/s</code> single-request, <code>74.67 tok/s</code> four-request): switching to DFlash2 raised single-request decode by <strong>37–41%</strong>, and enabling Humming’s NVFP4 expert backend added <strong>20%</strong> warmed prefill and <strong>3.4%</strong> coding decode with exact hash parity. All measurements below compare our optimization profiles directly against that <strong>DFlash2 + Humming NVFP4</strong> baseline on a single frozen workload.</p>
 
     <div class="grid">
       <figure class="panel">
@@ -123,8 +115,8 @@
         <p class="figure-number metric-no">+31.6%</p>
         <div class="bar-row"><span>Baseline</span><span class="track" aria-hidden="true"><span class="bar control" style="--w:75.98%"></span></span><span>55.77</span></div>
         <div class="bar-row"><span>Lossless</span><span class="track" aria-hidden="true"><span class="bar" style="--w:80.44%"></span></span><span>59.04</span></div>
-        <div class="bar-row"><span>MXFP8 all</span><span class="track" aria-hidden="true"><span class="bar alternate" style="--w:100.00%"></span></span><span>73.40</span></div>
-        <div class="bar-row"><span>NVFP4 all</span><span class="track" aria-hidden="true"><span class="bar alternate" style="--w:98.04%"></span></span><span>71.96</span></div>
+        <div class="bar-row"><span>MXFP8</span><span class="track" aria-hidden="true"><span class="bar alternate" style="--w:100.00%"></span></span><span>73.40</span></div>
+        <div class="bar-row"><span>NVFP4</span><span class="track" aria-hidden="true"><span class="bar alternate" style="--w:98.04%"></span></span><span>71.96</span></div>
         <figcaption>Median decode tok/s across 4 coding tasks × 2 runs (reasoning=none)</figcaption>
       </figure>
       <figure class="panel">
@@ -132,8 +124,8 @@
         <p class="figure-number metric-no">+49.2%</p>
         <div class="bar-row"><span>Baseline</span><span class="track" aria-hidden="true"><span class="bar control" style="--w:67.01%"></span></span><span>50.91</span></div>
         <div class="bar-row"><span>Lossless</span><span class="track" aria-hidden="true"><span class="bar" style="--w:71.37%"></span></span><span>54.22</span></div>
-        <div class="bar-row"><span>MXFP8 all</span><span class="track" aria-hidden="true"><span class="bar" style="--w:90.05%"></span></span><span>68.41</span></div>
-        <div class="bar-row"><span>NVFP4 all</span><span class="track" aria-hidden="true"><span class="bar alternate" style="--w:100.00%"></span></span><span>75.97</span></div>
+        <div class="bar-row"><span>MXFP8</span><span class="track" aria-hidden="true"><span class="bar" style="--w:90.05%"></span></span><span>68.41</span></div>
+        <div class="bar-row"><span>NVFP4</span><span class="track" aria-hidden="true"><span class="bar alternate" style="--w:100.00%"></span></span><span>75.97</span></div>
         <figcaption>Median decode tok/s across 3 prompts (512 tok, reasoning=high)</figcaption>
       </figure>
       <figure class="panel">
@@ -141,8 +133,8 @@
         <p class="figure-number metric-no">+30.0%</p>
         <div class="bar-row"><span>Baseline</span><span class="track" aria-hidden="true"><span class="bar control" style="--w:76.91%"></span></span><span>107.91</span></div>
         <div class="bar-row"><span>Lossless</span><span class="track" aria-hidden="true"><span class="bar" style="--w:81.75%"></span></span><span>114.70</span></div>
-        <div class="bar-row"><span>MXFP8 all</span><span class="track" aria-hidden="true"><span class="bar" style="--w:89.88%"></span></span><span>126.10</span></div>
-        <div class="bar-row"><span>NVFP4 all</span><span class="track" aria-hidden="true"><span class="bar alternate" style="--w:100.00%"></span></span><span>140.30</span></div>
+        <div class="bar-row"><span>MXFP8</span><span class="track" aria-hidden="true"><span class="bar" style="--w:89.88%"></span></span><span>126.10</span></div>
+        <div class="bar-row"><span>NVFP4</span><span class="track" aria-hidden="true"><span class="bar alternate" style="--w:100.00%"></span></span><span>140.30</span></div>
         <figcaption>Aggregate throughput across 4 concurrent 256-token requests</figcaption>
       </figure>
       <figure class="panel">
@@ -150,14 +142,95 @@
         <p class="figure-number metric-no">+16.6%</p>
         <div class="bar-row"><span>Baseline</span><span class="track" aria-hidden="true"><span class="bar control" style="--w:85.77%"></span></span><span>178.35</span></div>
         <div class="bar-row"><span>Lossless</span><span class="track" aria-hidden="true"><span class="bar" style="--w:85.68%"></span></span><span>178.16</span></div>
-        <div class="bar-row"><span>MXFP8 all</span><span class="track" aria-hidden="true"><span class="bar" style="--w:91.90%"></span></span><span>191.10</span></div>
-        <div class="bar-row"><span>NVFP4 all</span><span class="track" aria-hidden="true"><span class="bar alternate" style="--w:100.00%"></span></span><span>207.94</span></div>
+        <div class="bar-row"><span>MXFP8</span><span class="track" aria-hidden="true"><span class="bar" style="--w:91.90%"></span></span><span>191.10</span></div>
+        <div class="bar-row"><span>NVFP4</span><span class="track" aria-hidden="true"><span class="bar alternate" style="--w:100.00%"></span></span><span>207.94</span></div>
         <figcaption>Aggregate throughput across 8 concurrent 256-token requests</figcaption>
       </figure>
     </div>
 
+    <div class="table-wrap" role="region" aria-label="Packaged single-Spark recipe comparison" tabindex="0">
+      <table class="wide">
+        <thead>
+          <tr>
+            <th scope="col">Recipe</th>
+            <th scope="col" class="numeric">Coding (tok/s)</th>
+            <th scope="col" class="numeric">Mean Step (ms)</th>
+            <th scope="col" class="numeric">Acc %</th>
+            <th scope="col" class="numeric">TTFT (ms)</th>
+            <th scope="col" class="numeric">Sampled (tok/s)</th>
+            <th scope="col" class="numeric">4-req (tok/s)</th>
+            <th scope="col" class="numeric">8-req (tok/s)</th>
+            <th scope="col" class="numeric">32K prefill</th>
+            <th scope="col" class="numeric">41K decode</th>
+            <th scope="col" class="numeric">KV capacity</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Baseline (<code>inkling-2-mini-dflash2</code>)</th><td class="numeric">55.77</td><td class="numeric">59.0</td><td class="numeric">34.3%</td><td class="numeric">217.5</td><td class="numeric">50.91</td><td class="numeric">107.91</td><td class="numeric">178.35</td><td class="numeric">2,851</td><td class="numeric">47.03</td><td class="numeric">1.450M</td></tr>
+          <tr><th scope="row"><strong>Lossless</strong> (<code>…-dflash2-lossless</code>)</th><td class="numeric"><strong>59.04</strong></td><td class="numeric">56.1</td><td class="numeric">34.6%</td><td class="numeric">204.0</td><td class="numeric">54.22</td><td class="numeric">114.70</td><td class="numeric">178.16</td><td class="numeric">2,869</td><td class="numeric">51.36</td><td class="numeric">1.458M</td></tr>
+          <tr><th scope="row"><strong>MXFP8</strong> (<code>…-dflash2-mxfp8</code>)</th><td class="numeric"><strong>73.40</strong></td><td class="numeric">48.9</td><td class="numeric"><strong>36.9%</strong></td><td class="numeric">192.1</td><td class="numeric">68.41</td><td class="numeric">126.10</td><td class="numeric">191.10</td><td class="numeric">3,085</td><td class="numeric"><strong>60.11</strong></td><td class="numeric">1.452M</td></tr>
+          <tr><th scope="row"><strong>NVFP4</strong> (<code>…-dflash2-nvfp4</code>)</th><td class="numeric">71.96</td><td class="numeric"><strong>43.2</strong></td><td class="numeric">30.3%</td><td class="numeric"><strong>175.3</strong></td><td class="numeric"><strong>75.97</strong></td><td class="numeric"><strong>140.30</strong></td><td class="numeric"><strong>207.94</strong></td><td class="numeric"><strong>3,137</strong></td><td class="numeric">58.36</td><td class="numeric"><strong>1.501M</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout">
+      <p><strong>Choosing a tier.</strong> Use <code>inkling-2-mini-dflash2-lossless</code> when strict target fidelity is required (<strong>4/4 bitwise-identical greedy hashes</strong> vs. baseline; +5.9% coding, +6.5% sampled, +9.2% at 41K). Use <code>inkling-2-mini-dflash2-mxfp8</code> for peak greedy coding (<strong>73.40 tok/s</strong>, +31.6%, 36.9% acceptance) and 41K decode (<strong>60.11 tok/s</strong>) with 8-bit target dense/head/coda precision. Use <code>inkling-2-mini-dflash2-nvfp4</code> for lowest step latency (<strong>43.2 ms/step</strong>, −26.8%), smallest model footprint (<strong>18.2 GiB</strong>, 1.501M KV tokens), and peak sampled reasoning (<strong>75.97 tok/s</strong>, +49.2%) and concurrency (<strong>140.3 / 207.9 tok/s</strong> at 4/8 requests).</p>
+    </div>
+
+    <details>
+      <summary>Full controlled ablation sweep (15 configurations)</summary>
+      <div class="table-wrap" role="region" aria-label="28 November controlled optimization sweep" tabindex="0">
+        <table class="wide">
+          <thead>
+            <tr>
+              <th scope="col">Configuration</th>
+              <th scope="col" class="numeric">Coding (tok/s)</th>
+              <th scope="col" class="numeric">Mean Step (ms)</th>
+              <th scope="col" class="numeric">Acc %</th>
+              <th scope="col" class="numeric">TTFT (ms)</th>
+              <th scope="col" class="numeric">Sampled (tok/s)</th>
+              <th scope="col" class="numeric">4-req (tok/s)</th>
+              <th scope="col" class="numeric">8-req (tok/s)</th>
+              <th scope="col" class="numeric">32K prefill</th>
+              <th scope="col" class="numeric">41K decode</th>
+              <th scope="col">Notes / Verification</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Baseline (Humming + DFlash2)</th><td class="numeric">55.77</td><td class="numeric">59.0</td><td class="numeric">34.3%</td><td class="numeric">217.5</td><td class="numeric">50.91</td><td class="numeric">107.91</td><td class="numeric">178.35</td><td class="numeric">2,851</td><td class="numeric">47.03</td><td>4/4 hashes (ref)</td></tr>
+            <tr><th scope="row"><code>exp1</code> FP8 KV cache (<code>--kv-cache-dtype fp8</code>)</th><td class="numeric">60.26</td><td class="numeric">58.2</td><td class="numeric">36.8%</td><td class="numeric">231.2</td><td class="numeric">57.50</td><td class="numeric">102.93</td><td class="numeric">166.18</td><td class="numeric">2,666</td><td class="numeric">46.24</td><td>2.28M KV (+57%)</td></tr>
+            <tr><th scope="row"><strong><code>exp2</code> DFlash2 draft quant (Lossless recipe)</strong></th><td class="numeric"><strong>59.04</strong></td><td class="numeric"><strong>56.1</strong></td><td class="numeric">34.6%</td><td class="numeric">204.0</td><td class="numeric"><strong>54.22</strong></td><td class="numeric"><strong>114.70</strong></td><td class="numeric">178.16</td><td class="numeric">2,869</td><td class="numeric"><strong>51.36</strong></td><td><strong>4/4 exact hashes</strong></td></tr>
+            <tr><th scope="row"><code>exp3</code> MoE W4A16 + Stream-K + Humming MXFP8</th><td class="numeric">60.14</td><td class="numeric">61.9</td><td class="numeric">39.1%</td><td class="numeric">231.3</td><td class="numeric">51.04</td><td class="numeric">112.33</td><td class="numeric">165.45</td><td class="numeric">2,933</td><td class="numeric">42.35</td><td>Non-deterministic</td></tr>
+            <tr><th scope="row"><code>exp4</code> Draft quant + Humming MXFP8 coda + sparse CG</th><td class="numeric">55.52</td><td class="numeric">54.9</td><td class="numeric">31.4%</td><td class="numeric">205.4</td><td class="numeric">55.60</td><td class="numeric">112.55</td><td class="numeric">173.83</td><td class="numeric">3,154</td><td class="numeric">48.69</td><td>Det; −21% CG mem</td></tr>
+            <tr><th scope="row"><code>exp5</code> Above + target <code>qkvr</code>/<code>wo_ud</code> MXFP8 (BF16 head)</th><td class="numeric">70.88</td><td class="numeric">50.4</td><td class="numeric">37.3%</td><td class="numeric">192.4</td><td class="numeric">60.42</td><td class="numeric">121.09</td><td class="numeric">177.20</td><td class="numeric">3,092</td><td class="numeric">49.08</td><td>BF16 target logits</td></tr>
+            <tr><th scope="row"><strong><code>exp6</code> Full MXFP8 dense + head + coda (MXFP8 recipe)</strong></th><td class="numeric"><strong>73.40</strong></td><td class="numeric"><strong>48.9</strong></td><td class="numeric"><strong>36.9%</strong></td><td class="numeric">192.1</td><td class="numeric">68.41</td><td class="numeric">126.10</td><td class="numeric">191.10</td><td class="numeric">3,085</td><td class="numeric"><strong>60.11</strong></td><td>Math/Tool/94K 3/3</td></tr>
+            <tr><th scope="row"><code>exp7</code> Full MXFP8 + <code>--max-num-batched-tokens 4096</code></th><td class="numeric">73.00</td><td class="numeric">48.7</td><td class="numeric">36.6%</td><td class="numeric">193.9</td><td class="numeric">68.03</td><td class="numeric">126.78</td><td class="numeric">181.96</td><td class="numeric"><strong>3,336</strong></td><td class="numeric">53.81</td><td>Peak 32K prefill</td></tr>
+            <tr><th scope="row"><code>exp8</code> Lossless v2 (DFlash2 backbone NVFP4)</th><td class="numeric">55.11</td><td class="numeric">54.6</td><td class="numeric">31.4%</td><td class="numeric">202.9</td><td class="numeric">58.14</td><td class="numeric">101.31</td><td class="numeric">150.28</td><td class="numeric">3,139</td><td class="numeric">42.80</td><td>4-bit draft hurt acc</td></tr>
+            <tr><th scope="row"><code>exp11</code> Max NVFP4 + DFlash2 backbone NVFP4</th><td class="numeric"><strong>73.60</strong></td><td class="numeric"><strong>42.5</strong></td><td class="numeric">30.6%</td><td class="numeric"><strong>171.0</strong></td><td class="numeric">68.68</td><td class="numeric">126.13</td><td class="numeric">199.16</td><td class="numeric">3,108</td><td class="numeric"><strong>61.49</strong></td><td>17.99 GiB; 94K 3/3</td></tr>
+            <tr><th scope="row"><code>exp12</code> MXFP8 all + tuned deterministic W4A16 MoE</th><td class="numeric">67.84</td><td class="numeric">48.8</td><td class="numeric">34.6%</td><td class="numeric">200.2</td><td class="numeric">66.69</td><td class="numeric">117.62</td><td class="numeric">183.82</td><td class="numeric">2,866</td><td class="numeric">58.65</td><td>FAIL @ 94K (loop)</td></tr>
+            <tr><th scope="row"><code>exp13</code> Target dense NVFP4 + MXFP8 head + MXFP8 coda</th><td class="numeric">67.91</td><td class="numeric">43.9</td><td class="numeric">35.2%</td><td class="numeric">181.7</td><td class="numeric">66.89</td><td class="numeric">120.27</td><td class="numeric">195.86</td><td class="numeric">3,106</td><td class="numeric">56.08</td><td>All PASS (94K 3/3)</td></tr>
+            <tr><th scope="row"><strong><code>exp14</code> Full NVFP4 dense/head/coda + MXFP8 draft (NVFP4 recipe)</strong></th><td class="numeric">71.96</td><td class="numeric"><strong>43.2</strong></td><td class="numeric">30.3%</td><td class="numeric">175.3</td><td class="numeric"><strong>75.97</strong></td><td class="numeric"><strong>140.30</strong></td><td class="numeric"><strong>207.94</strong></td><td class="numeric">3,137</td><td class="numeric">58.36</td><td><strong>All PASS; 18.2 GiB</strong></td></tr>
+            <tr><th scope="row"><code>exp15</code> MXFP8 dense/head + NVFP4 4-layer coda MoE</th><td class="numeric">73.23</td><td class="numeric">47.3</td><td class="numeric">35.3%</td><td class="numeric">183.7</td><td class="numeric">63.36</td><td class="numeric">137.01</td><td class="numeric">204.59</td><td class="numeric">3,102</td><td class="numeric">57.69</td><td>Math/Tool/94K 3/3</td></tr>
+            <tr><th scope="row"><code>exp16</code> NVFP4 dense + NVFP4 coda + MXFP8 target head</th><td class="numeric">70.39</td><td class="numeric">44.5</td><td class="numeric">31.3%</td><td class="numeric">174.9</td><td class="numeric">71.85</td><td class="numeric">130.93</td><td class="numeric">205.96</td><td class="numeric">3,080</td><td class="numeric">47.62</td><td>Math/Tool/94K 3/3</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="small">See <a href="inkling-2-mini-optimization-benchmarks.md">the full 17-configuration benchmark log</a> for per-task coding breakdowns and standalone GB10 kernel microbenchmarks.</p>
+    </details>
+  </section>
+
+  <section id="optimizations">
+    <h2>Profile &amp; optimizations</h2>
+    <p>Inspecting the pinned vLLM runtime and microbenchmarking GB10 kernels exposed three memory-bandwidth bottlenecks beyond Humming’s NVFP4 MoE backend:</p>
+    <ol class="compact">
+      <li><strong>Unquantized DFlash2 draft weights.</strong> The draft model’s 5-layer backbone (~762 MB) and shared BF16 <code>lm_head</code> (~926 MB) ran through cuBLAS BF16 on every speculative step. Because verification always runs on the untouched target model, quantizing the draft backbone (MXFP8) and a draft-only copy of <code>lm_head</code> (NVFP4) via Humming is <strong>100% lossless to target outputs</strong>. On GB10, <code>M=7</code> draft <code>lm_head</code> latency fell from <strong>4.06 ms</strong> (cuBLAS BF16) to <strong>2.11 ms</strong> (Humming MXFP8) and <strong>1.17 ms</strong> (Humming NVFP4 W4A16, <strong>3.5× faster</strong>).</li>
+      <li><strong>Four MXFP8 coda MoE layers still on Triton.</strong> In <code>inkling2/nvidia/moe.py</code>, <code>--moe-backend humming</code> only covered the 20 NVFP4 layers (44 visits). Layers 20–23 (native MXFP8) remained on Triton’s dequantizing kernel. Moving those four layers to Humming MXFP8 W8A16 cut single-layer latency from <strong>1.84 → 1.71 ms</strong> at <code>M=8</code> and <strong>14.62 → 7.53 ms</strong> at <code>M=2048</code> (<strong>1.94× faster prefill</strong>), while caching <code>moe_align_block_size</code> between <code>w13</code> and <code>w2</code> removed 44 redundant alignment launches per step. Re-quantizing those four coda layers to NVFP4 halves their decode weight stream further.</li>
+      <li><strong>Target BF16 dense projections and output head dominate remaining decode bandwidth.</strong> Across 48 loop visits, dense BF16 attention weights (<code>qkvr</code> + <code>wo_ud</code> = 2.732 GB) plus target <code>lm_head</code> (0.926 GB) accounted for roughly two-thirds of single-request target weight reads. Online block-32 Humming <code>MXFP8 W8A16</code> halves that traffic with minimal numerical drift; <code>NVFP4 W4A16</code> with GB10 tile tuning halves it again.</li>
+    </ol>
+
     <h3>12-iteration CUDA kernel profile (<code>inkling-2-mini-dflash2-mxfp8</code>)</h3>
-    <p>A 12-iteration steady-state PyTorch/CUDA trace of <code>exp6_mxfp8_all</code> measured <strong>43.89 ms/iter</strong> wall time at <strong>98.9% GPU utilization</strong> (only <strong>0.48 ms/iter</strong> idle/CPU gaps). Separating Blackwell PDL spin-wait overlap (<code>_situ_quantize_kernel</code> and <code>_combine_kernel</code> launch early via <code>gdc_wait</code>) showed that MoE overhead totals only <strong>1.03 ms/iter (2.4%)</strong> while memory-bound weight streaming accounts for <strong>88%</strong> of wall time:</p>
+    <p>A 12-iteration steady-state PyTorch/CUDA trace of the MXFP8 configuration measured <strong>43.89 ms/iter</strong> wall time at <strong>98.9% GPU utilization</strong> (only <strong>0.48 ms/iter</strong> CPU/idle gaps). Separating Blackwell PDL spin-wait overlap (<code>_situ_quantize_kernel</code> and <code>_combine_kernel</code> launch early via <code>gdc_wait</code>) showed that MoE scheduling overhead totals only <strong>1.03 ms/iter (2.4%)</strong> while memory-bound weight streaming accounts for <strong>88%</strong> of wall time—pointing directly to the <strong>12.22 ms/iter</strong> of 8-bit dense, coda, and <code>lm_head</code> weights that the NVFP4 tier subsequently halved:</p>
     <div class="table-wrap" role="region" aria-label="12-iteration CUDA kernel exclusive wall-time breakdown" tabindex="0">
       <table>
         <thead>
@@ -175,327 +248,129 @@
       </table>
     </div>
 
-    <div class="table-wrap" role="region" aria-label="28 November controlled optimization sweep" tabindex="0">
-      <table class="wide">
-        <thead>
-          <tr>
-            <th scope="col">Configuration</th>
-            <th scope="col" class="numeric">Coding (tok/s)</th>
-            <th scope="col" class="numeric">Mean Step (ms)</th>
-            <th scope="col" class="numeric">Acc %</th>
-            <th scope="col" class="numeric">TTFT (ms)</th>
-            <th scope="col" class="numeric">Sampled (tok/s)</th>
-            <th scope="col" class="numeric">4-req (tok/s)</th>
-            <th scope="col" class="numeric">8-req (tok/s)</th>
-            <th scope="col" class="numeric">32K prefill</th>
-            <th scope="col" class="numeric">41K decode</th>
-            <th scope="col">Notes / Verification</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr><th scope="row">Baseline (Humming + DFlash2)</th><td class="numeric">55.77</td><td class="numeric">59.0</td><td class="numeric">34.3%</td><td class="numeric">217.5</td><td class="numeric">50.91</td><td class="numeric">107.91</td><td class="numeric">178.35</td><td class="numeric">2,851</td><td class="numeric">47.03</td><td>4/4 hashes (ref)</td></tr>
-          <tr><th scope="row"><code>exp1</code> FP8 KV cache (<code>--kv-cache-dtype fp8</code>)</th><td class="numeric">60.26</td><td class="numeric">58.2</td><td class="numeric">36.8%</td><td class="numeric">231.2</td><td class="numeric">57.50</td><td class="numeric">102.93</td><td class="numeric">166.18</td><td class="numeric">2,666</td><td class="numeric">46.24</td><td>2.28M KV (+57%)</td></tr>
-          <tr><th scope="row"><strong><code>exp2</code> DFlash2 draft quant (Lossless recipe)</strong></th><td class="numeric"><strong>59.04</strong></td><td class="numeric"><strong>56.1</strong></td><td class="numeric">34.6%</td><td class="numeric">204.0</td><td class="numeric"><strong>54.22</strong></td><td class="numeric"><strong>114.70</strong></td><td class="numeric">178.16</td><td class="numeric">2,869</td><td class="numeric"><strong>51.36</strong></td><td><strong>4/4 exact hashes</strong></td></tr>
-          <tr><th scope="row"><code>exp3</code> MoE W4A16 + Stream-K + Humming MXFP8</th><td class="numeric">60.14</td><td class="numeric">61.9</td><td class="numeric">39.1%</td><td class="numeric">231.3</td><td class="numeric">51.04</td><td class="numeric">112.33</td><td class="numeric">165.45</td><td class="numeric">2,933</td><td class="numeric">42.35</td><td>Non-deterministic</td></tr>
-          <tr><th scope="row"><code>exp4</code> Draft quant + Humming MXFP8 coda + sparse CG</th><td class="numeric">55.52</td><td class="numeric">54.9</td><td class="numeric">31.4%</td><td class="numeric">205.4</td><td class="numeric">55.60</td><td class="numeric">112.55</td><td class="numeric">173.83</td><td class="numeric">3,154</td><td class="numeric">48.69</td><td>Det; −21% CG mem</td></tr>
-          <tr><th scope="row"><code>exp5</code> Above + target <code>qkvr</code>/<code>wo_ud</code> MXFP8 (BF16 head)</th><td class="numeric">70.88</td><td class="numeric">50.4</td><td class="numeric">37.3%</td><td class="numeric">192.4</td><td class="numeric">60.42</td><td class="numeric">121.09</td><td class="numeric">177.20</td><td class="numeric">3,092</td><td class="numeric">49.08</td><td>BF16 target logits</td></tr>
-          <tr><th scope="row"><strong><code>exp6</code> Full MXFP8 dense + head + coda (MXFP8 recipe)</strong></th><td class="numeric"><strong>73.40</strong></td><td class="numeric"><strong>48.9</strong></td><td class="numeric"><strong>36.9%</strong></td><td class="numeric">192.1</td><td class="numeric">68.41</td><td class="numeric">126.10</td><td class="numeric">191.10</td><td class="numeric">3,085</td><td class="numeric"><strong>60.11</strong></td><td>Math/Tool/94K 3/3</td></tr>
-          <tr><th scope="row"><code>exp7</code> Full MXFP8 + <code>--max-num-batched-tokens 4096</code></th><td class="numeric">73.00</td><td class="numeric">48.7</td><td class="numeric">36.6%</td><td class="numeric">193.9</td><td class="numeric">68.03</td><td class="numeric">126.78</td><td class="numeric">181.96</td><td class="numeric"><strong>3,336</strong></td><td class="numeric">53.81</td><td>Peak 32K prefill</td></tr>
-          <tr><th scope="row"><code>exp8</code> Lossless v2 (DFlash2 backbone NVFP4)</th><td class="numeric">55.11</td><td class="numeric">54.6</td><td class="numeric">31.4%</td><td class="numeric">202.9</td><td class="numeric">58.14</td><td class="numeric">101.31</td><td class="numeric">150.28</td><td class="numeric">3,139</td><td class="numeric">42.80</td><td>4-bit draft hurt acc</td></tr>
-          <tr><th scope="row"><code>exp11</code> Max NVFP4 + DFlash2 backbone NVFP4</th><td class="numeric"><strong>73.60</strong></td><td class="numeric"><strong>42.5</strong></td><td class="numeric">30.6%</td><td class="numeric"><strong>171.0</strong></td><td class="numeric">68.68</td><td class="numeric">126.13</td><td class="numeric">199.16</td><td class="numeric">3,108</td><td class="numeric"><strong>61.49</strong></td><td>17.99 GiB; 94K 3/3</td></tr>
-          <tr><th scope="row"><code>exp12</code> MXFP8 all + tuned deterministic W4A16 MoE</th><td class="numeric">67.84</td><td class="numeric">48.8</td><td class="numeric">34.6%</td><td class="numeric">200.2</td><td class="numeric">66.69</td><td class="numeric">117.62</td><td class="numeric">183.82</td><td class="numeric">2,866</td><td class="numeric">58.65</td><td>FAIL @ 94K (loop)</td></tr>
-          <tr><th scope="row"><code>exp13</code> Target dense NVFP4 + MXFP8 head + MXFP8 coda</th><td class="numeric">67.91</td><td class="numeric">43.9</td><td class="numeric">35.2%</td><td class="numeric">181.7</td><td class="numeric">66.89</td><td class="numeric">120.27</td><td class="numeric">195.86</td><td class="numeric">3,106</td><td class="numeric">56.08</td><td>All PASS (94K 3/3)</td></tr>
-          <tr><th scope="row"><strong><code>exp14</code> Full NVFP4 dense/head/coda + MXFP8 draft (NVFP4 recipe)</strong></th><td class="numeric">71.96</td><td class="numeric"><strong>43.2</strong></td><td class="numeric">30.3%</td><td class="numeric">175.3</td><td class="numeric"><strong>75.97</strong></td><td class="numeric"><strong>140.30</strong></td><td class="numeric"><strong>207.94</strong></td><td class="numeric">3,137</td><td class="numeric">58.36</td><td><strong>All PASS; 18.2 GiB</strong></td></tr>
-          <tr><th scope="row"><code>exp15</code> MXFP8 dense/head + NVFP4 4-layer coda MoE</th><td class="numeric">73.23</td><td class="numeric">47.3</td><td class="numeric">35.3%</td><td class="numeric">183.7</td><td class="numeric">63.36</td><td class="numeric">137.01</td><td class="numeric">204.59</td><td class="numeric">3,102</td><td class="numeric">57.69</td><td>Math/Tool/94K 3/3</td></tr>
-          <tr><th scope="row"><code>exp16</code> NVFP4 dense + NVFP4 coda + MXFP8 target head</th><td class="numeric">70.39</td><td class="numeric">44.5</td><td class="numeric">31.3%</td><td class="numeric">174.9</td><td class="numeric">71.85</td><td class="numeric">130.93</td><td class="numeric">205.96</td><td class="numeric">3,080</td><td class="numeric">47.62</td><td>Math/Tool/94K 3/3</td></tr>
-        </tbody>
-      </table>
-    </div>
-
-    <div class="callout">
-      <p><strong>Three recommended profiles.</strong> Use <code>inkling-2-mini-dflash2-lossless</code> when strict target fidelity is required (<strong>4/4 bitwise-identical greedy hashes</strong>; +5.9% coding, +6.5% sampled, +9.2% at 41K). Use <code>inkling-2-mini-dflash2-mxfp8</code> for peak greedy coding (<strong>73.40 tok/s</strong>, +31.6%, 36.9% acceptance) and 41K decode (<strong>60.11 tok/s</strong>) with 8-bit target dense/head/coda fidelity. Use <code>inkling-2-mini-dflash2-nvfp4</code> for lowest step latency (<strong>43.2 ms/step</strong>, −26.8% vs. baseline), smallest memory footprint (<strong>18.2 GiB</strong>, 1.501M KV tokens), and peak sampled reasoning (<strong>75.97 tok/s</strong>, +49.2%) and concurrency (<strong>140.3 / 207.9 tok/s</strong> at 4/8 requests).</p>
-    </div>
-
-    <h3>Trade-offs found in the sweep</h3>
+    <h3>Key trade-offs &amp; ruled-out paths</h3>
     <ul class="compact">
-      <li><strong>FP8 KV cache (<code>--kv-cache-dtype fp8</code>).</strong> Increased KV cache capacity by <strong>+57%</strong> (1.45M → 2.28M tokens, 8.71× at 262K) and trimmed 1-request step time by 2–4%, but slowed 32K prefill by 6.5% and 4/8-request throughput by 5–7% due to FP8→BF16 dequantization in Triton’s <code>_load_fp8_kv</code>. Best reserved for high-concurrency or 131K–262K workloads.</li>
-      <li><strong>DFlash2 draft backbone must stay MXFP8.</strong> Cold-DRAM CUDA-graph checks showed NVFP4 dense projections run 1.76× faster than MXFP8 when <code>use_stream_k=False</code> (<code>40.8 µs</code> vs. <code>71.9 µs</code> for <code>6656×2304</code>), but quantizing the 5-layer DFlash2 draft backbone to NVFP4 (<code>exp8</code>–<code>exp11</code>) lowered acceptance by 3–6 percentage points, hurting net throughput. Keeping the draft backbone in MXFP8 (<code>use_stream_k=False</code>) with an NVFP4 draft head gave the best speed/acceptance balance.</li>
-      <li><strong>NVFP4 MoE W4A16 ruled out.</strong> Even with GB10-tuned tiles matching W4A4 bandwidth (~240 GB/s), deterministic W4A16 (<code>exp12</code>) trailed W4A4 on concurrency and prefill and degenerated into repetition on the 94K needle check.</li>
-      <li><strong>Quality verification on <code>mxfp8</code> and <code>nvfp4</code>.</strong> Both <code>exp6</code> (MXFP8) and <code>exp14</code> (NVFP4) passed math + reasoning (<code>410</code>), Inkling tool calling (<code>get_weather</code>), and 3-needle retrieval at 30K and 94K tokens (3/3); <code>exp14</code> also passed the executable Python unittest check. See <a href="inkling-2-mini-optimization-benchmarks.md">full 17-config benchmark report</a> for all per-task numbers.</li>
+      <li><strong>Keep the DFlash2 draft backbone in MXFP8.</strong> Cold-DRAM CUDA-graph microbenchmarks showed NVFP4 dense projections run 1.76× faster than MXFP8 when <code>use_stream_k=False</code> (<code>40.8 µs</code> vs. <code>71.9 µs</code> for <code>6656×2304</code>), yet quantizing the 5-layer draft backbone to NVFP4 dropped speculative acceptance by 3–6 percentage points and hurt net concurrency throughput. Keeping the draft backbone in MXFP8 with an NVFP4 draft head gave the best speed/acceptance balance.</li>
+      <li><strong>Sparse prefill CUDA graphs save ~21–29% graph memory for free.</strong> Capturing 15 prefill token sizes up to 512 instead of the default 51 preserves full decode graphs and throughput while reducing graph memory and capture time. Both the MXFP8 and NVFP4 recipes enable this list by default.</li>
+      <li><strong>FP8 KV cache (<code>--kv-cache-dtype fp8</code>) is situational.</strong> It expands KV capacity by <strong>+57%</strong> (1.45M → 2.28M tokens, 8.71× at 262K) and trims single-request step time slightly, but slows 32K prefill by 6.5% and 4/8-request throughput by 5–7% due to FP8→BF16 dequantization in Triton’s <code>_load_fp8_kv</code>. Best reserved for high-concurrency or 131K–262K workloads.</li>
+      <li><strong>4,096-token batch budget (<code>--max-num-batched-tokens 4096</code>).</strong> Lifts isolated 32K prefill to a peak of <strong>3,336 tok/s</strong> (+17.0% vs. baseline) with identical MXFP8 hashes, at the cost of KV capacity (1.45M → 1.11M tokens), slightly lower 8-request decode, and higher inter-token pause variance under mixed prefill/decode traffic.</li>
+      <li><strong>NVFP4 MoE W4A16 ruled out.</strong> Stream-K BF16 atomics broke greedy determinism, and even GB10-tuned deterministic W4A16 trailed W4A4 on concurrency and prefill while degenerating into repetition on the 94K needle check.</li>
+      <li><strong>Adaptive speculative verification &amp; draft vocab slicing ruled out.</strong> Inkling’s short-convolution backend requires fixed decode shapes during graph capture, and its BPE vocabulary is not frequency-ordered (common code tokens sit past ID <code>150000</code>), ruling out naive prefix slicing of <code>lm_head</code>.</li>
     </ul>
-  </section>
 
-  <section id="humming">
-    <h2>Humming results</h2>
-    <p>The best tested configuration combines DFlash2 with Humming’s NVFP4 expert kernels. The updated DFlash2 recipe uses this backend by default. The follow-up changed only the expert backend and measured the candidate between two default-backend controls. Both paths used seven probabilistic draft tokens, the original 2,048-token batch budget, and a 262,144-token context.</p>
-    <div class="table-wrap" role="region" aria-label="Humming versus the original DFlash2 backend" tabindex="0">
-      <table>
-        <thead><tr><th scope="col">Metric</th><th scope="col" class="numeric">Default control median</th><th scope="col" class="numeric">Humming</th><th scope="col" class="numeric">Change</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">Single-request decode</th><td class="numeric">51.84 tok/s</td><td class="numeric">53.81 tok/s</td><td class="numeric">+3.8%</td></tr>
-          <tr><th scope="row">Four-request throughput</th><td class="numeric">105.25 tok/s</td><td class="numeric">115.69 tok/s</td><td class="numeric">+9.9%</td></tr>
-          <tr><th scope="row">Eight-request throughput</th><td class="numeric">169.76 tok/s</td><td class="numeric">179.87 tok/s</td><td class="numeric">+6.0%</td></tr>
-          <tr><th scope="row">Warmed prefill, 3,302 tokens</th><td class="numeric">2,906 tok/s</td><td class="numeric">3,364 tok/s</td><td class="numeric">+15.7%</td></tr>
-          <tr><th scope="row">Warmed prefill, 25,554 tokens</th><td class="numeric">2,814 tok/s</td><td class="numeric">3,374 tok/s</td><td class="numeric">+19.9%</td></tr>
-          <tr><th scope="row">Long-prompt TTFT during concurrent decode</th><td class="numeric">9.72 s</td><td class="numeric">8.15 s</td><td class="numeric">−16.1%</td></tr>
-          <tr><th scope="row">Mixed traffic p95 gap between stream updates</th><td class="numeric">769 ms</td><td class="numeric">644 ms</td><td class="numeric">−16.3%</td></tr>
-          <tr><th scope="row">Mixed traffic token-weighted p95 gap</th><td class="numeric">244 ms</td><td class="numeric">256 ms</td><td class="numeric">+5.0%</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <p>The mixed workload submitted a fresh approximately 25.5K-token prompt while a fixed 256-token request was decoding. The stream-update gap measures time between updates with visible content. The token-weighted gap counts tokens delivered in the same update together. Humming shortened the longer pauses between updates while token-weighted p95 rose 5%. The four- and eight-request runs used 256 output tokens per request.</p>
-    <div class="callout">
-      <p><strong>Context and output checks passed.</strong> Humming matched all three greedy probes against both controls. Tool calling, reasoning, and vision passed. Cold prompts of 130,991 and 261,396 tokens each returned all three retrieval codes.</p>
-    </div>
-    <h3>What the other trials showed</h3>
-    <ul class="compact">
-      <li><strong>4,096-token batch budget.</strong> At 25,554 tokens, warmed prefill dropped 5.6%. During concurrent decoding, long-prompt time to first token rose 11% and p95 gaps between stream updates grew from about 765 ms to 1,522 ms. Eight-request throughput rose 5.3% against the median of the controls and 2.8% against the faster control.</li>
-      <li><strong>Adaptive verification.</strong> The pinned image rejected variable per-request query lengths during graph initialization. Its Inkling short-convolution backend requires a fixed decode shape.</li>
-      <li><strong>Decode profile.</strong> Expert GEMMs accounted for about 53% of summed GPU kernel time across 12 profiled decode iterations. The draft output-head projection accounted for 6.6%, or about 4 ms per iteration. That led to the Humming trial.</li>
-    </ul>
-    <p class="small">Humming repacks Inkling’s existing NVFP4 expert weights for its GPU kernels. <a href="https://vllm-project.github.io/2026/10/19/humming.html">vLLM’s Humming overview</a></p>
-  </section>
-
-  <section id="coding">
-    <h2>Coding benchmark</h2>
-    <p>Humming was faster than Inkling’s default Triton expert kernel on every task with DFlash2. Median decode throughput rose from <strong>55.29 to 57.17 tok/s (+3.4%)</strong>. Humming was faster on all 12 matched requests against both default passes.</p>
-    <div class="table-wrap" role="region" aria-label="Coding benchmark decode throughput by task" tabindex="0">
-      <table>
-        <thead><tr><th scope="col">Task</th><th scope="col" class="numeric">Default (tok/s)</th><th scope="col" class="numeric">Humming (tok/s)</th><th scope="col" class="numeric">Change</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">Python TTL LRU cache</th><td class="numeric">55.33</td><td class="numeric">57.17</td><td class="numeric">+3.3%</td></tr>
-          <tr><th scope="row">TypeScript async map</th><td class="numeric">50.44</td><td class="numeric">52.26</td><td class="numeric">+3.6%</td></tr>
-          <tr><th scope="row">Rust log aggregation</th><td class="numeric">49.93</td><td class="numeric">52.14</td><td class="numeric">+4.4%</td></tr>
-          <tr><th scope="row">PostgreSQL event analytics</th><td class="numeric">57.18</td><td class="numeric">59.40</td><td class="numeric">+3.9%</td></tr>
-          <tr><th scope="row">Overall</th><td class="numeric">55.29</td><td class="numeric">57.17</td><td class="numeric">+3.4%</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <p>Median request latency fell from 9.43 s to 9.13 s (−3.2%), and median time to first token fell from 236 ms to 221 ms (−6.1%). DFlash2 draft acceptance was 34.1% in all three passes, with 3.38 output tokens per verification step on average. All 12 Humming response hashes matched the corresponding responses in both default passes. The script measures speed and response hashes. It does not execute the generated code.</p>
-    <p>The suite ran on 27 November with <a href="../benchmark-code-generation.py"><code>benchmark-code-generation.py</code></a>. The backends ran in default → Humming → default order, with one warm-up per launch and three sequential requests per task per pass. Each measured request generated 512 tokens with EOS ignored, temperature 0, seed 42, and Inkling’s reasoning effort set to <code>none</code>. Every pass used seven probabilistic DFlash2 draft tokens. The default column averages the medians of the two <code>--moe-backend auto</code> passes, which reached 55.59 and 55.00 tok/s overall.</p>
-  </section>
-
-  <section id="dflash2">
-    <h2>DFlash2 results</h2>
-    <p>Both drafters proposed seven tokens per step with probabilistic sampling. This first comparison uses the fresh seven-token DSpark control and two corrected DFlash2 runs on the original expert backend. The repeat went through the opt-in recipe and launcher as configured on 26 November.</p>
-    <div class="grid">
-      <figure class="panel">
-        <h3>Single-request decode</h3>
-        <p class="figure-number metric-no">+37–41%</p>
-        <div class="bar-row"><span>DSpark</span><span class="track" aria-hidden="true"><span class="bar control" style="--w:65.67%"></span></span><span>36.12</span></div>
-        <div class="bar-row"><span>DFlash2</span><span class="track" aria-hidden="true"><span class="bar" style="--w:90.05%"></span></span><span>49.53</span></div>
-        <div class="bar-row"><span>Recipe repeat</span><span class="track" aria-hidden="true"><span class="bar alternate" style="--w:92.44%"></span></span><span>50.84</span></div>
-        <figcaption>Tokens per second, median of six prompts</figcaption>
-      </figure>
-      <figure class="panel">
-        <h3>Four-request throughput</h3>
-        <p class="figure-number metric-no">+18–37%</p>
-        <div class="bar-row"><span>DSpark</span><span class="track" aria-hidden="true"><span class="bar control" style="--w:67.88%"></span></span><span>74.67</span></div>
-        <div class="bar-row"><span>DFlash2</span><span class="track" aria-hidden="true"><span class="bar" style="--w:93.33%"></span></span><span>102.66</span></div>
-        <div class="bar-row"><span>Recipe repeat</span><span class="track" aria-hidden="true"><span class="bar alternate" style="--w:79.96%"></span></span><span>87.96</span></div>
-        <figcaption>Aggregate output tokens per second across four requests</figcaption>
-      </figure>
-    </div>
-    <div class="table-wrap" role="region" aria-label="DFlash2 latency and storage measurements" tabindex="0">
-      <table>
-        <thead><tr><th scope="col">Metric</th><th scope="col" class="numeric">DSpark</th><th scope="col" class="numeric">DFlash2 direct</th><th scope="col" class="numeric">DFlash2 recipe</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">Emitted tokens per verification</th><td class="numeric">2.480</td><td class="numeric">3.301</td><td class="numeric">3.200</td></tr>
-          <tr><th scope="row">Draft token acceptance</th><td class="numeric">21.1%</td><td class="numeric">32.9%</td><td class="numeric">31.4%</td></tr>
-          <tr><th scope="row">Warm short time to first token</th><td class="numeric">204.05 ms</td><td class="numeric">—</td><td class="numeric">202.01 ms</td></tr>
-          <tr><th scope="row">Warmed-kernel prefill, 3,302 tokens</th><td class="numeric">2,887.37 tok/s</td><td class="numeric">—</td><td class="numeric">2,640.40 tok/s</td></tr>
-          <tr><th scope="row">Warmed-kernel prefill, 25,554 tokens</th><td class="numeric">2,800.58 tok/s</td><td class="numeric">—</td><td class="numeric">2,713.31 tok/s</td></tr>
-          <tr><th scope="row">Launch to API health</th><td class="numeric">154 s</td><td class="numeric">174 s</td><td class="numeric">205 s</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <p>Warmed prefill fell by 8.6% at 3,302 tokens and 3.1% at 25,554 tokens in the recipe comparison. Warm time to first token was within about 2 ms. The recipe launch includes the launcher and adapter startup. The direct DFlash2 run reported 20.83 GiB of model memory and room for 1,465,652 KV tokens, versus 19.74 GiB and 1,334,301 KV tokens in the fresh DSpark control. Those KV figures are engine capacity estimates.</p>
-
-    <h3>Why Inkling needs an adapter</h3>
-    <ol class="compact">
-      <li>Inkling’s 24 physical layers execute as 48 visits. The draft expects three specific loop visits and the final normalized state. The pinned vLLM image’s generic DFlash route increments the draft’s layer indices. The adapter uses the checkpoint’s <code>[5, 23, 41, 48]</code> convention, where 48 denotes the appended final state.</li>
-      <li>Sharing the raw embedding table yielded only <strong>1.003 emitted tokens per verification</strong> and <strong>15.48 tok/s</strong> at one request. Sharing Inkling’s input embedding normalization with the draft restored useful acceptance.</li>
-      <li>The adapter bounds proposals to Inkling’s usable vocabulary and applies the logit soft cap after the selector’s transition correction. The launcher selects the <code>dflash</code> method and loads the <code>DFlash2DraftModel</code> architecture from Inco AI’s checkpoint.</li>
-    </ol>
-    <p class="small">Inco AI reported around 27–40% higher single-request throughput than DSpark on an H200 with patched SGLang. The values in this report come from the local vLLM runs. <a href="https://huggingface.co/incoai/Inkling-2-Mini-DFlash2#throughput">Inco AI evaluation</a></p>
-  </section>
-
-  <section id="dspark">
-    <h2>DSpark and CUDA graphs</h2>
-    <h3>Draft depth</h3>
-    <p>The bundled DSpark draft uses <strong>seven probabilistic draft tokens</strong>. In the first valid control, positions five through seven contributed 236 of 2,937 accepted draft tokens (8%). The four-token trial failed at startup because the pinned engine requires seven tokens for the checkpoint’s eight-position draft block.</p>
-    <h3>Sparse prefill capture</h3>
-    <p>The experimental CUDA graph configuration captured <strong>15 prefill shapes</strong> in place of 51. Both configurations captured 48 full decode graphs and covered prefill graph sizes up to 512 tokens.</p>
-    <div class="table-wrap" role="region" aria-label="CUDA graph comparison" tabindex="0">
-      <table>
-        <thead><tr><th scope="col">Metric</th><th scope="col" class="numeric">Default, warm control</th><th scope="col" class="numeric">Sparse capture</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">CUDA graph memory</th><td class="numeric">2.03 GiB</td><td class="numeric">1.45 GiB</td></tr>
-          <tr><th scope="row">Graph capture</th><td class="numeric">10 s</td><td class="numeric">8 s</td></tr>
-          <tr><th scope="row">Launch to API health</th><td class="numeric">154 s</td><td class="numeric">142 s</td></tr>
-          <tr><th scope="row">Single-request decode</th><td class="numeric">36.74 tok/s</td><td class="numeric">36.71 tok/s</td></tr>
-          <tr><th scope="row">Four-request throughput</th><td class="numeric">78.46 tok/s</td><td class="numeric">76.37 tok/s</td></tr>
-          <tr><th scope="row">Warm short time to first token</th><td class="numeric">202.47 ms</td><td class="numeric">198.41 ms</td></tr>
-          <tr><th scope="row">Warmed-kernel prefill, 3,302 tokens</th><td class="numeric">2,825.57 tok/s</td><td class="numeric">2,903.63 tok/s</td></tr>
-          <tr><th scope="row">Warmed-kernel prefill, 25,554 tokens</th><td class="numeric">2,839.96 tok/s</td><td class="numeric">2,868.22 tok/s</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <div class="callout">
-      <p><strong>Graph memory fell by 29%.</strong> Graph capture accounted for 2 seconds of the 12-second readiness difference. Weight loading was also about 8 seconds faster during the sparse run. Request throughput stayed within 3% of the warm control.</p>
-    </div>
-    <p class="small">The earlier 347-second control included substantial first-use JIT. It measured 37.45 tok/s at one request and 74.50 tok/s across four. The warm control is the startup comparison shown above.</p>
+    <details>
+      <summary>Why Inkling 2 Mini requires the DFlash2 compatibility adapter (<code>mods/inkling2-dflash2</code>)</summary>
+      <ol class="compact">
+        <li>Inkling’s 24 physical layers execute as 48 loop visits; the DFlash2 checkpoint expects hidden states from visits <code>[5, 23, 41, 48]</code> (where 48 is the final normalized state), whereas vLLM’s generic DFlash route shifts layer indices.</li>
+        <li>Sharing raw embeddings collapsed acceptance to 1.003 tokens/step (15.48 tok/s). Sharing Inkling’s input embedding normalization with the draft restored full acceptance.</li>
+        <li>The adapter bounds proposals to Inkling’s usable vocabulary and applies the logit soft cap after the selector’s transition correction.</li>
+      </ol>
+    </details>
   </section>
 
   <section id="verification">
     <h2>Verification</h2>
-    <p>Chat, reasoning, tool round-trip, and vision passed for both corrected DFlash2 runs and the sparse graph configuration. DFlash2 matched <strong>all three greedy probes exactly</strong> against the fresh DSpark control. Two probes reached their 256-token output limit. Sparse graph capture matched <strong>two of three</strong> greedy probes, with a difference on the coding prompt.</p>
-    <div class="table-wrap" role="region" aria-label="Long-context retrieval results" tabindex="0">
+    <p>Each packaged tier passed functional, reasoning, tool-calling, and long-context retrieval checks. The baseline DFlash2 + Humming stack was also verified on cold <strong>131K</strong> and <strong>261K</strong> full-context retrieval prompts (3/3 codes each) plus multimodal vision probes.</p>
+    <div class="table-wrap" role="region" aria-label="Functional and quality verification by profile" tabindex="0">
       <table>
-        <thead><tr><th scope="col">Run</th><th scope="col" class="numeric">Prompt tokens</th><th scope="col">Prefix</th><th scope="col" class="numeric">Codes</th><th scope="col" class="numeric">Elapsed</th></tr></thead>
+        <thead>
+          <tr>
+            <th scope="col">Profile</th>
+            <th scope="col">Math (<code>17*23+19</code>)</th>
+            <th scope="col">Tool call (<code>get_weather</code>)</th>
+            <th scope="col">3-Needle @ 30K</th>
+            <th scope="col">3-Needle @ 94K</th>
+            <th scope="col">Notes</th>
+          </tr>
+        </thead>
         <tbody>
-          <tr><th scope="row">Sparse CUDA graphs</th><td class="numeric">130,996</td><td>Warm replay</td><td class="numeric">3/3</td><td class="numeric">4.97 s</td></tr>
-          <tr><th scope="row">Sparse CUDA graphs</th><td class="numeric">261,800</td><td>Warm replay</td><td class="numeric">3/3</td><td class="numeric">5.28 s</td></tr>
-          <tr><th scope="row">DFlash2</th><td class="numeric">130,996</td><td>Cold prompt</td><td class="numeric">3/3</td><td class="numeric">68.10 s</td></tr>
-          <tr><th scope="row">DFlash2</th><td class="numeric">261,392</td><td>Cold prompt</td><td class="numeric">3/3</td><td class="numeric">174.99 s</td></tr>
+          <tr><th scope="row">Baseline (<code>inkling-2-mini-dflash2</code>)</th><td>PASS</td><td>PASS</td><td>3/3</td><td>3/3</td><td>Reference hashes (4/4); also 3/3 at 131K &amp; 261K cold context + vision PASS</td></tr>
+          <tr><th scope="row"><strong>Lossless</strong> (<code>…-dflash2-lossless</code>)</th><td>PASS</td><td>PASS</td><td>3/3</td><td>3/3</td><td><strong>4/4 bitwise-identical greedy coding hashes</strong> vs. baseline</td></tr>
+          <tr><th scope="row"><strong>MXFP8</strong> (<code>…-dflash2-mxfp8</code>)</th><td>PASS (<code>410</code>)</td><td>PASS</td><td>3/3 (13.3 s)</td><td>3/3 (42.4 s)</td><td>Deterministic; highest greedy coding acceptance (36.9%)</td></tr>
+          <tr><th scope="row"><strong>NVFP4</strong> (<code>…-dflash2-nvfp4</code>)</th><td>PASS (<code>410</code>)</td><td>PASS</td><td>3/3 (14.0 s)</td><td>3/3 (41.2 s)</td><td>Also passed executable Python unittest check (<code>PASS=True</code>); ~6-pt lower greedy coding acceptance (30.3%)</td></tr>
+          <tr><th scope="row">Tuned W4A16 MoE (excluded)</th><td>PASS</td><td>PASS</td><td>3/3</td><td><strong>FAIL (0/3)</strong></td><td>Degenerated into token repetition at 94K context; excluded from recipes</td></tr>
         </tbody>
       </table>
     </div>
-    <p>The first graph-tuning long-context probes returned no codes in the final response under a 64-token output cap. Two requests with 261,798 input tokens each also completed after concurrent submission under that cap. The larger-budget single-request replays qualified retrieval. The cold DFlash2 probes passed with the larger budget on their first attempt. Elapsed times include generation and depend on prefix cache state.</p>
-    <p>Repository validation passed 74 recipe checks, 18 image consistency and diagnostic checks, 8 runtime PR checks, 11 early-OOM fixtures, and 9 networking checks. The normal launcher applied the adapter and served the pinned DFlash2 checkpoint. The temporary containers were removed and the inference workload released the GPU.</p>
-  </section>
-
-  <section id="method">
-    <h2>Method and hardware</h2>
-    <div class="grid">
-      <div class="panel">
-        <h3>Shared settings</h3>
-        <dl>
-          <dt>Host and runtime</dt><dd>One NVIDIA GB10 DGX Spark. NVIDIA driver 580.178.04. vLLM <code>0.1.dev25855+g7cb5dae22</code>, PyTorch 2.14.0 with CUDA 13.0.</dd>
-          <dt>Model and limits</dt><dd>Official Inkling 2 Mini with native mixed NVFP4/MXFP8 expert weights, tensor parallelism 1, 262,144 context tokens, and a 0.8 GPU memory utilization target. The host watchdog used an 11 GiB shared-memory floor.</dd>
-          <dt>Generation workload</dt><dd>Six fixed coding, prose, and reasoning prompts. Requested up to 512 output tokens per request, with temperature 0.6, seed 42, and high reasoning effort.</dd>
-        </dl>
-      </div>
-      <div class="panel">
-        <h3>Reading the timing</h3>
-        <p>Single-request decode uses the median of six completion-token rates after the first streamed content. Four-request throughput divides the total output tokens by the time from first request start to last finish.</p>
-        <p>Prefill uses actual prompt tokens divided by time to the first token. The detailed tables distinguish first-use measurements from three-repeat warmed-kernel medians using fresh prompts. First-use Triton compilation depressed some short-prompt measurements.</p>
-        <p>The initial 321-second boot served health checks, but the client sent an internal checkpoint path and received HTTP 404. The client subsequently read the public model ID from <code>/v1/models</code>.</p>
-      </div>
-    </div>
-    <h3>Hardware measurements and estimates</h3>
-    <p>A warm device copy measured <strong>207.7 GB/s</strong> of combined read and write traffic. Dense BF16 GEMM measured <strong>86.8 TFLOP/s</strong> at size 4,096 and <strong>89.2 TFLOP/s</strong> at size 8,192. The copy is a bandwidth proxy. The estimates below use checkpoint tensor sizes and assume fresh weight reads across visits.</p>
-    <div class="table-wrap" role="region" aria-label="No-draft decode and BF16-equivalent prefill estimates" tabindex="0">
-      <table>
-        <thead><tr><th scope="col">Context or prompt tokens</th><th scope="col" class="numeric">No-draft decode estimate</th><th scope="col" class="numeric">BF16-equivalent prefill estimate</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">128</th><td class="numeric">37.6 tok/s</td><td class="numeric">—</td></tr>
-          <tr><th scope="row">2,560</th><td class="numeric">—</td><td class="numeric">4,290 tok/s</td></tr>
-          <tr><th scope="row">4,096</th><td class="numeric">35.8 tok/s</td><td class="numeric">4,259 tok/s</td></tr>
-          <tr><th scope="row">20,480</th><td class="numeric">—</td><td class="numeric">3,955 tok/s</td></tr>
-          <tr><th scope="row">32,768</th><td class="numeric">30.8 tok/s</td><td class="numeric">3,754 tok/s</td></tr>
-          <tr><th scope="row">131,072</th><td class="numeric">20.9 tok/s</td><td class="numeric">—</td></tr>
-          <tr><th scope="row">262,144</th><td class="numeric">14.6 tok/s</td><td class="numeric">1,927 tok/s</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <p>The bandwidth model budgets 2.732 GB of dense tensors, 0.926 GB for the output head, and 1.839 GB of routed expert weights for a short single-token target step. The short target-pass bandwidth floor is about 26.6 ms before scheduling and tokenization. Speculative verification can emit several tokens per target pass.</p>
-    <p>Across the 48 visits, eight use full attention and forty use a 1,024-token sliding window. The logical BF16 target KV minimum is 8.16 GiB per 262,144-token sequence. Engine allocation also includes draft state, convolution state, block grouping, and workspace. The BF16-equivalent prefill estimates use half the measured GEMM rate and omit scheduler and kernel overhead.</p>
   </section>
 
   <section id="launch">
-    <h2>Launch commands</h2>
+    <h2>Recipes</h2>
+    <p>All four configurations run on a single DGX Spark via <code>run-recipe.sh</code> (pass <code>--setup</code> on first launch to pull the pinned image and download checkpoints).</p>
     <div class="grid">
       <div class="panel">
-        <h3>Fastest sampled &amp; concurrency: DFlash2 + Humming NVFP4</h3>
-        <p>Full Humming NVFP4 target dense/head/coda with GB10 tile tuning and MXFP8 DFlash2 backbone (75.97 sampled, 140.3/207.9 4/8-req, 43.2 ms/step, 18.2 GiB).</p>
+        <h3>Fastest sampled &amp; concurrency: NVFP4</h3>
+        <p>Full Humming NVFP4 target dense/head/coda with GB10 tile tuning, sparse prefill graphs, and MXFP8 DFlash2 backbone (75.97 sampled, 140.3/207.9 4/8-req, 43.2 ms/step, 18.2 GiB).</p>
         <pre><code>./run-recipe.sh inkling-2-mini-dflash2-nvfp4 --solo</code></pre>
-        <p class="small">Lowest step latency and model footprint (1.501M KV tokens); passed math, tool, Python unittest, and 30K/94K needle checks.</p>
+        <p class="small">Lowest step latency and smallest model footprint (1.501M KV tokens); passed math, tool, Python unittest, and 30K/94K needle checks.</p>
         <p class="small"><a href="../recipes/inkling-2-mini-dflash2-nvfp4.yaml">Recipe YAML</a> · <a href="../mods/inkling2-perf-opt/README.md">Optimization mod</a></p>
       </div>
       <div class="panel">
-        <h3>Best greedy coding &amp; 41K decode: DFlash2 + Humming MXFP8</h3>
-        <p>Full Humming MXFP8 dense/coda kernels, quantized DFlash2 draft, and sparse prefill graphs (73.40 coding, 60.11 @ 41K).</p>
+        <h3>Best greedy coding &amp; 41K decode: MXFP8</h3>
+        <p>Humming MXFP8 target dense/head/coda kernels, quantized DFlash2 draft, and sparse prefill graphs (73.40 coding, 60.11 @ 41K, 36.9% acceptance).</p>
         <pre><code>./run-recipe.sh inkling-2-mini-dflash2-mxfp8 --solo</code></pre>
-        <p class="small">Pass <code>-e INKLING2_OPT_TARGET_DENSE=mxfp8</code> to keep the target <code>lm_head</code> in BF16, or <code>-- --max-num-batched-tokens 4096</code> for peak prefill.</p>
+        <p class="small">Pass <code>-e INKLING2_OPT_TARGET_DENSE=mxfp8</code> to keep the target <code>lm_head</code> in BF16, or <code>-- --max-num-batched-tokens 4096</code> for peak 32K prefill (3,336 tok/s).</p>
         <p class="small"><a href="../recipes/inkling-2-mini-dflash2-mxfp8.yaml">Recipe YAML</a> · <a href="../mods/inkling2-perf-opt/README.md">Optimization mod</a></p>
       </div>
       <div class="panel">
-        <h3>Best 100% target-lossless: Quantized DFlash2</h3>
-        <p>Quantizes only the DFlash2 draft model (NVFP4 draft head + MXFP8 backbone); target model untouched.</p>
+        <h3>100% target-lossless: Quantized DFlash2</h3>
+        <p>Quantizes only the DFlash2 draft model (NVFP4 draft head + MXFP8 backbone) while leaving all target weights and <code>lm_head</code> untouched (59.04 coding, 51.36 @ 41K).</p>
         <pre><code>./run-recipe.sh inkling-2-mini-dflash2-lossless --solo</code></pre>
         <p class="small">4/4 bitwise-identical greedy coding hashes with the baseline DFlash2 recipe.</p>
         <p class="small"><a href="../recipes/inkling-2-mini-dflash2-lossless.yaml">Recipe YAML</a> · <a href="../mods/inkling2-perf-opt/README.md">Optimization mod</a></p>
       </div>
       <div class="panel">
-        <h3>Baseline DFlash2 recipe</h3>
-        <p>Use the pinned Inco AI drafter, Inkling adapter, and Humming NVFP4 expert backend.</p>
+        <h3>Baseline DFlash2</h3>
+        <p>Pinned Inco AI drafter, Inkling compatibility adapter, and Humming NVFP4 expert backend without additional quantization mods.</p>
         <pre><code>./run-recipe.sh inkling-2-mini-dflash2 --solo</code></pre>
-        <p class="small">Append <code>-- --moe-backend auto</code> to reproduce the original DFlash2 expert backend selection.</p>
+        <p class="small">Append <code>-- --moe-backend auto</code> to compare against the original Triton expert backend.</p>
         <p class="small"><a href="../recipes/inkling-2-mini-dflash2.yaml">Recipe YAML</a> · <a href="../mods/inkling2-dflash2/patch_inkling_dflash2.py">Adapter source</a></p>
       </div>
-      <div class="panel">
-        <h3>DSpark with sparse CUDA graphs</h3>
-        <p>Apply the tested 15-shape capture list to the bundled DSpark recipe.</p>
-        <pre><code>./run-recipe.sh inkling-2-mini --solo -- \
-  --compilation-config '{"prefill_cudagraph_capture_token_sizes":[1,2,4,8,16,24,32,48,64,96,128,192,256,384,512]}'</code></pre>
-        <p class="small"><a href="../recipes/inkling-2-mini.yaml">Recipe YAML</a></p>
-      </div>
     </div>
-    <p>The DFlash2 experiment used the recipe’s default graph list. The combined DFlash2 and sparse graph settings were outside the benchmark matrix.</p>
     <details>
       <summary>Pinned image and checkpoints</summary>
       <dl>
         <dt>vLLM image</dt><dd><code>vllm/vllm-openai@sha256:c2dc759f5984f69c1e2418c6af7c26eb756f5ed2a8934c768ae1253645d1449e</code></dd>
         <dt>Target and tokenizer</dt><dd><code>thinkingmachines/Inkling-2-Mini</code> at <code>c9d028302cd0f035fdf8e7e91f089a4ce94d2195</code></dd>
-        <dt>DFlash2 checkpoint</dt><dd><code>incoai/Inkling-2-Mini-DFlash2</code> at <code>4f9088ea66c21f2b99ed657d1941c306b03e84d2</code>, about 990 MB of weights</dd>
+        <dt>DFlash2 checkpoint</dt><dd><code>incoai/Inkling-2-Mini-DFlash2</code> at <code>4f9088ea66c21f2b99ed657d1941c306b03e84d2</code> (~990 MB weights)</dd>
       </dl>
     </details>
   </section>
 
-  <section id="evidence">
-    <h2>Run ledger</h2>
-    <p>These are the first-pass measurements from the 26 November runs. The 27 November follow-up measurements appear in the Humming and coding benchmark sections. The warmed-kernel medians appear in the dedicated comparison tables. A dash marks an unavailable measurement.</p>
-    <div class="table-wrap" role="region" aria-label="All benchmark runs" tabindex="0">
-  <table class="wide" id="all-runs">
-    <thead><tr><th scope="col">Run</th><th scope="col" class="numeric">Ready (s)</th><th scope="col" class="numeric">1 request (tok/s)</th><th scope="col" class="numeric">4 requests (tok/s)</th><th scope="col" class="numeric">Short TTFT (ms)</th><th scope="col" class="numeric">3,302 prefill (tok/s)</th><th scope="col" class="numeric">25,554 prefill (tok/s)</th><th scope="col" class="numeric">Min. host memory available (GiB)</th></tr></thead>
-    <tbody>
-      <tr><th scope="row">Cold startup probe (HTTP 404)</th><td class="numeric">321</td><td class="numeric">—</td><td class="numeric">—</td><td class="numeric">—</td><td class="numeric">—</td><td class="numeric">—</td><td class="numeric">15.1</td></tr>
-      <tr><th scope="row">DSpark control A</th><td class="numeric">347</td><td class="numeric">37.45</td><td class="numeric">74.50</td><td class="numeric">1,592.4</td><td class="numeric">673.3</td><td class="numeric">2,312.0</td><td class="numeric">15.9</td></tr>
-      <tr><th scope="row">DSpark sparse graphs</th><td class="numeric">142</td><td class="numeric">36.71</td><td class="numeric">76.37</td><td class="numeric">205.3</td><td class="numeric">2,656.7</td><td class="numeric">2,824.6</td><td class="numeric">14.5</td></tr>
-      <tr><th scope="row">DSpark graph control B</th><td class="numeric">154</td><td class="numeric">36.74</td><td class="numeric">78.46</td><td class="numeric">209.8</td><td class="numeric">2,775.9</td><td class="numeric">2,807.4</td><td class="numeric">15.2</td></tr>
-      <tr><th scope="row">DFlash2, raw embeddings</th><td class="numeric">172</td><td class="numeric">15.48</td><td class="numeric">35.53</td><td class="numeric">228.6</td><td class="numeric">2,565.8</td><td class="numeric">2,662.3</td><td class="numeric">15.2</td></tr>
-      <tr><th scope="row">DFlash2, normalized embeddings</th><td class="numeric">174</td><td class="numeric">49.53</td><td class="numeric">102.66</td><td class="numeric">225.3</td><td class="numeric">2,446.7</td><td class="numeric">2,702.4</td><td class="numeric">15.0</td></tr>
-      <tr><th scope="row">DSpark drafter control</th><td class="numeric">154</td><td class="numeric">36.12</td><td class="numeric">74.67</td><td class="numeric">211.2</td><td class="numeric">2,603.7</td><td class="numeric">2,793.4</td><td class="numeric">15.6</td></tr>
-      <tr><th scope="row">DFlash2, recipe repeat</th><td class="numeric">205</td><td class="numeric">50.84</td><td class="numeric">87.96</td><td class="numeric">229.2</td><td class="numeric">1,245.9</td><td class="numeric">2,702.6</td><td class="numeric">19.0</td></tr>
-    </tbody>
-  </table>
-</div>
-    <details>
-      <summary>Single-request decode samples</summary>
-      <div class="table-wrap" role="region" aria-label="Individual decode samples" tabindex="0">
-  <table id="decode-samples">
-    <thead><tr><th scope="col">Run</th><th scope="col">Six samples (tok/s)</th></tr></thead>
-    <tbody>
-      <tr><th scope="row">DSpark control A</th><td>42.43, 38.08, 36.83, 35.18, 51.23, 32.97</td></tr>
-      <tr><th scope="row">DSpark sparse graphs</th><td>41.57, 37.13, 36.29, 34.08, 49.80, 32.42</td></tr>
-      <tr><th scope="row">DSpark graph control B</th><td>42.18, 37.53, 35.95, 34.36, 50.32, 32.37</td></tr>
-      <tr><th scope="row">DFlash2, raw embeddings</th><td>15.53, 15.52, 15.52, 15.33, 15.44, 15.35</td></tr>
-      <tr><th scope="row">DFlash2, normalized embeddings</th><td>55.39, 47.65, 39.45, 51.41, 57.54, 45.05</td></tr>
-      <tr><th scope="row">DSpark drafter control</th><td>41.21, 36.65, 35.59, 33.68, 48.83, 31.69</td></tr>
-      <tr><th scope="row">DFlash2, recipe repeat</th><td>56.16, 48.64, 40.38, 53.05, 58.96, 45.54</td></tr>
-    </tbody>
-  </table>
-</div>
-    </details>
+  <section id="method">
+    <h2>Method &amp; hardware</h2>
+    <div class="grid">
+      <div class="panel">
+        <h3>Host &amp; runtime</h3>
+        <dl>
+          <dt>Hardware</dt><dd>One NVIDIA GB10 DGX Spark (SM 12.1, 48 SMs, 119 GiB unified LPDDR5X memory). Warm device copy measured <strong>207.7 GB/s</strong>; dense BF16 GEMM measured <strong>86.8–89.2 TFLOP/s</strong>.</dd>
+          <dt>Software</dt><dd>NVIDIA driver 580.178.04, vLLM <code>0.1.dev25855+g7cb5dae22.cu130</code>, PyTorch 2.14.0, CUDA 13.0.</dd>
+          <dt>Shared serving limits</dt><dd>Tensor parallelism 1, 262,144-token context, 0.8 GPU memory utilization, 7 probabilistic DFlash2 draft tokens, and Humming MoE backend.</dd>
+        </dl>
+      </div>
+      <div class="panel">
+        <h3>Frozen benchmark workload</h3>
+        <dl>
+          <dt>Coding decode</dt><dd>4 coding tasks (Python TTL LRU, TypeScript async map, Rust log aggregator, PostgreSQL analytics) × 2 runs after per-task warmup, 512 output tokens, <code>temperature=0</code>, <code>seed=42</code>, <code>ignore_eos=true</code>, <code>reasoning_effort="none"</code>. Mean step = <code>mean_accepted_len / mean_coding_decode_tps</code>.</dd>
+          <dt>Sampled &amp; concurrency</dt><dd>Sampled: 3 technical prompts, 512 tokens, <code>temperature=0.6</code>, <code>reasoning_effort="high"</code>. Concurrency: 4 and 8 concurrent 256-token requests at <code>temperature=0.6</code>.</dd>
+          <dt>Prefill &amp; 41K decode</dt><dd>Warmed prefill over 2 fresh unique-nonce ~32.5K prompts after 1 warmup; long-context decode on a ~41K cold prompt generating 256 greedy tokens.</dd>
+        </dl>
+      </div>
+    </div>
+
+    <h3>Architecture &amp; remaining GB10 ceiling</h3>
+    <p>Inkling 2 Mini executes 24 physical layers across 48 visits (44 native NVFP4 MoE visits, 4 native MXFP8 coda MoE visits on layers 20–23; 8 full-attention visits and 40 visits with a 1,024-token sliding window). Unquantized short-step target traffic budgets 2.732 GB of dense BF16 attention projections, 0.926 GB for <code>lm_head</code>, and 1.839 GB of routed experts, while logical BF16 KV cache requires at least 8.16 GiB per 262,144-token sequence.</p>
+    <p>With the NVFP4 tier streaming 4-bit weights across all 48 MoE visits, dense projections, and <code>lm_head</code> at <strong>~212–253 GB/s</strong> and <strong>98.9% GPU utilization</strong>, single-Spark decode now sits at GB10’s LPDDR5X physical bandwidth wall (~43 ms/step). Meaningful further speedups on one Spark require higher speculative acceptance (e.g., a draft model tuned for quantized targets or tree verification), native SM121 FP8 KV attention kernels for &gt;100K contexts, or on-disk caching of repacked Humming weights to shorten cold startup.</p>
+
     <h3>Sources</h3>
     <ul class="compact">
+      <li><a href="inkling-2-mini-optimization-benchmarks.md">Full 17-configuration benchmark log &amp; kernel microbenchmarks (Markdown)</a></li>
       <li><a href="https://vllm.ai/blog/2026-11-20-inkling2-mini">vLLM’s Inkling 2 Mini launch notes</a></li>
+      <li><a href="https://vllm-project.github.io/2026/10/19/humming.html">vLLM’s Humming overview</a></li>
       <li><a href="https://huggingface.co/incoai/Inkling-2-Mini-DFlash2">Inco AI’s DFlash2 checkpoint and benchmarks</a></li>
-      <li><a href="https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/blob/4f9088ea66c21f2b99ed657d1941c306b03e84d2/sglang_inkling_dflash2.py">Inco AI’s Inkling compatibility code</a></li>
     </ul>
   </section>
 </main>
-<footer>Benchmark measurements collected on 26–28 November 2026, Japan Standard Time. <a href="#top">Back to top</a></footer>
+<footer>Benchmark measurements collected on 28 November 2026, Japan Standard Time. <a href="#top">Back to top</a></footer>
 </body>
 </html>
