@@ -141,16 +141,8 @@ class HummingDenseOp:
         if not use_stream_k:
             for _, _, kc in tuning:
                 kc["use_stream_k"] = False
-        # GB10 (48 SMs) cold-DRAM CUDA-graph tuning for NVFP4 dense M<=8:
-        # 8x128x64 (s=4, c=2) improves SM occupancy on mid-sized N (2048..32768).
-        if tune_gb10 and mode == "nvfp4" and 2048 <= pad_n <= 32768 and pad_n % 128 == 0:
-            for _, hi, kc in tuning:
-                if hi <= 8:
-                    kc["block_shape"] = (8, 128, 64)
-                    kc["warp_shape"] = (8, 32, 64)
-                    kc["num_stages"] = 4
-                    kc["num_ctas_per_sm"] = 2
-                    kc["use_stream_k"] = False
+        if tune_gb10:
+            _tune_dense_gb10(tuning, mode=mode, pad_n=pad_n, pad_k=pad_k)
         self.config = cfg
         self.tensors = tensors
         self.tuning_str = json.dumps(tuning)
@@ -274,26 +266,237 @@ def quantize_mxfp8_experts_to_nvfp4(
     return out_w, out_ws, out_gs
 
 
+def _apply_kc_override(
+    kc: dict[str, Any],
+    *,
+    block_shape: tuple[int, int, int],
+    warp_shape: tuple[int, int, int],
+    num_stages: int,
+    num_ctas_per_sm: int,
+    use_tma: bool,
+    use_warp_spec: bool = False,
+    evict_weights_first: bool = True,
+) -> None:
+    kc["block_shape"] = list(block_shape)
+    kc["warp_shape"] = list(warp_shape)
+    kc["num_stages"] = num_stages
+    kc["num_ctas_per_sm"] = num_ctas_per_sm
+    kc["use_tma"] = use_tma
+    kc["use_warp_spec"] = use_warp_spec
+    kc["evict_weights_first"] = evict_weights_first
+    kc["use_stream_k"] = False
+
+
+def _tune_dense_gb10(
+    tuning: list[list[Any]], *, mode: str, pad_n: int, pad_k: int
+) -> None:
+    """Apply GB10 (SM121, 48 SMs) cold-DRAM CUDA-graph dense Humming tile overrides."""
+    if mode == "nvfp4":
+        # Mid-sized NVFP4 dense projections (e.g., target qkvr/wo_ud): M<=8 occupancy fix.
+        if 2048 <= pad_n <= 32768 and pad_n % 128 == 0:
+            for _, hi, kc in tuning:
+                if hi <= 8:
+                    kc["block_shape"] = [8, 128, 64]
+                    kc["warp_shape"] = [8, 32, 64]
+                    kc["num_stages"] = 4
+                    kc["num_ctas_per_sm"] = 2
+                    kc["use_stream_k"] = False
+            return
+        # Large-N NVFP4 dense projection (DFlash2 draft lm_head, N=200192, K=2304):
+        # Disabling TMA/warp-spec and raising CTA residency gains +1%..+18.1% (diff=0.0000).
+        if pad_n >= 131072 and pad_n % 256 == 0 and pad_k % 128 == 0:
+            for _, hi, kc in tuning:
+                if hi <= 8:
+                    _apply_kc_override(
+                        kc,
+                        block_shape=(8, 256, 64),
+                        warp_shape=(8, 32, 64),
+                        num_stages=3,
+                        num_ctas_per_sm=1,
+                        use_tma=False,
+                        evict_weights_first=False,
+                    )
+                elif hi <= 16:
+                    _apply_kc_override(
+                        kc,
+                        block_shape=(16, 256, 128),
+                        warp_shape=(16, 32, 128),
+                        num_stages=4,
+                        num_ctas_per_sm=2,
+                        use_tma=False,
+                        evict_weights_first=False,
+                    )
+                elif hi <= 32:
+                    _apply_kc_override(
+                        kc,
+                        block_shape=(32, 128, 64),
+                        warp_shape=(32, 32, 64),
+                        num_stages=5,
+                        num_ctas_per_sm=1,
+                        use_tma=False,
+                        evict_weights_first=False,
+                    )
+                elif hi <= 64:
+                    _apply_kc_override(
+                        kc,
+                        block_shape=(64, 128, 128),
+                        warp_shape=(64, 32, 128),
+                        num_stages=3,
+                        num_ctas_per_sm=2,
+                        use_tma=False,
+                        evict_weights_first=False,
+                    )
+        return
+
+    if mode == "mxfp8" and pad_k % 128 == 0:
+        # Cold-DRAM GB10 MXFP8 W8A16 dense schedules (DFlash2 5-layer backbone):
+        # TMA + evict_weights_first + deeper pipelines hit 250-265 GB/s (+4%..+14%).
+        mxfp8_table: dict[int, tuple[tuple[int, tuple[int, int, int], tuple[int, int, int], int, int], ...]] = {
+            13824: (
+                (8, (8, 256, 32), (8, 32, 32), 4, 3),
+                (16, (16, 128, 64), (16, 32, 32), 5, 2),
+                (32, (32, 128, 64), (32, 32, 32), 5, 2),
+                (64, (64, 64, 128), (32, 32, 128), 3, 3),
+            ),
+            10240: (
+                (8, (8, 256, 64), (8, 64, 64), 4, 3),
+                (16, (16, 256, 64), (16, 64, 64), 3, 2),
+                (32, (32, 256, 64), (16, 64, 64), 3, 3),
+                (64, (64, 256, 128), (64, 32, 128), 2, 1),
+            ),
+            6144: (
+                (8, (8, 128, 128), (8, 64, 64), 5, 2),
+                (16, (16, 128, 64), (16, 32, 32), 5, 1),
+                (32, (32, 128, 64), (32, 32, 32), 5, 1),
+                (64, (64, 128, 64), (32, 32, 64), 5, 2),
+            ),
+            2304: (
+                (8, (8, 64, 128), (8, 32, 64), 5, 2),
+                (16, (16, 64, 128), (16, 32, 64), 5, 1),
+                (32, (32, 64, 128), (32, 32, 64), 5, 1),
+                (64, (64, 64, 64), (32, 32, 32), 5, 1),
+            ),
+        }
+        entries = mxfp8_table.get(pad_n)
+        if entries is None:
+            return
+        for _, hi, kc in tuning:
+            for max_hi, bs, ws, stages, ctas in entries:
+                if hi <= max_hi:
+                    if pad_n % bs[1] == 0 and pad_k % bs[2] == 0:
+                        _apply_kc_override(
+                            kc,
+                            block_shape=bs,
+                            warp_shape=ws,
+                            num_stages=stages,
+                            num_ctas_per_sm=ctas,
+                            use_tma=True,
+                            evict_weights_first=True,
+                        )
+                    break
+
+
+def _build_moe_tuning_table(
+    template: dict[str, Any],
+    prefix_buckets: list[Any],
+    specs: list[tuple[int, int, tuple[int, int, int], tuple[int, int, int], int, int, bool, bool, bool]],
+) -> list[list[Any]]:
+    out: list[list[Any]] = [list(b) for b in prefix_buckets]
+    for lo, hi, bs, ws, stages, ctas, use_tma, wspec, evict in specs:
+        kc = dict(template)
+        _apply_kc_override(
+            kc,
+            block_shape=bs,
+            warp_shape=ws,
+            num_stages=stages,
+            num_ctas_per_sm=ctas,
+            use_tma=use_tma,
+            use_warp_spec=wspec,
+            evict_weights_first=evict,
+        )
+        kc["use_tma_a"] = False
+        kc["use_tma_as"] = False
+        kc["use_tma_as2"] = False
+        kc["use_tma_c"] = False
+        kc["use_pdl"] = True
+        out.append([lo, hi, kc])
+    return out
+
+
 def tune_humming_experts_gb10(humming_experts: Any, nvfp4: bool, is_w4a4: bool) -> None:
-    """Apply GB10-measured Humming tuning overrides for MoE w13/w2."""
+    """Apply GB10-measured cold-DRAM CUDA-graph Humming tuning overrides for MoE w13/w2."""
     tune_w4a4 = os.environ.get("INKLING2_OPT_W4A4_TUNE", "").strip() == "1"
+    tune_mxfp8_moe = os.environ.get("INKLING2_OPT_MXFP8_MOE_TUNE", "").strip() == "1"
     tune_w4a16 = os.environ.get("INKLING2_OPT_W4A16_TUNE", "").strip() == "1"
     changed = False
     if is_w4a4 and tune_w4a4:
-        for lo, hi, kc in humming_experts.tunings["w13"]:
-            if lo == 4 and hi == 1024:
-                kc["block_shape"] = (16, 256, 128)
-                kc["warp_shape"] = (16, 64, 128)
-                kc["num_stages"] = 3
-                kc["num_ctas_per_sm"] = 1
-                kc["use_stream_k"] = False
-                changed = True
+        # Keyed by actual routed rows (tokens * topk). w13 & w2 share block_m on decode
+        # and prefill buckets so moe_align_block_size stays cached between w13 and w2.
+        w4a4_specs: dict[str, list[tuple[int, int, tuple[int, int, int], tuple[int, int, int], int, int, bool, bool, bool]]] = {
+            "w13": [
+                (4, 160, (32, 256, 128), (32, 64, 128), 3, 1, True, False, True),
+                (160, 384, (32, 256, 256), (32, 64, 128), 2, 2, True, False, True),
+                (384, 768, (32, 256, 256), (32, 64, 256), 2, 1, False, False, False),
+                (768, 2048, (16, 128, 256), (16, 32, 128), 2, 1, True, True, False),
+                (2048, 8192, (48, 128, 256), (48, 32, 128), 3, 1, True, False, False),
+                (8192, 1 << 30, (64, 256, 128), (32, 64, 128), 4, 1, True, True, False),
+            ],
+            "w2": [
+                (4, 160, (32, 256, 128), (32, 64, 128), 3, 3, True, False, True),
+                (160, 384, (32, 256, 128), (16, 64, 128), 2, 2, True, False, True),
+                (384, 768, (32, 128, 128), (16, 64, 128), 3, 1, True, False, True),
+                (768, 2048, (32, 256, 128), (16, 64, 128), 4, 1, True, True, True),
+                (2048, 8192, (48, 128, 128), (48, 32, 128), 2, 3, True, False, False),
+                (8192, 1 << 30, (64, 256, 128), (64, 64, 128), 2, 2, True, False, False),
+            ],
+        }
+        for name in ("w13", "w2"):
+            orig = humming_experts.tunings[name]
+            if not orig:
+                continue
+            prefix = [b for b in orig if b[1] <= 4]
+            if prefix and prefix[-1][1] < 4:
+                prefix[-1] = [prefix[-1][0], 4, dict(prefix[-1][2])]
+            template = orig[-1][2]
+            humming_experts.tunings[name] = _build_moe_tuning_table(
+                template, prefix, w4a4_specs[name]
+            )
+            changed = True
+    if (not nvfp4) and (not is_w4a4) and tune_mxfp8_moe:
+        # GB10-tuned MXFP8 W8A16 MoE (layers 20-23 coda, zero extra quantization):
+        # +9.5% @ T=8, +4.5% @ T=32, +16.9% @ T=64, +11.8% @ T=512, +7.8% @ T=2048.
+        mxfp8_specs: dict[str, list[tuple[int, int, tuple[int, int, int], tuple[int, int, int], int, int, bool, bool, bool]]] = {
+            "w13": [
+                (2, 160, (16, 256, 64), (16, 32, 64), 3, 1, False, False, True),
+                (160, 384, (8, 256, 64), (8, 32, 64), 5, 1, True, False, True),
+                (384, 1536, (16, 128, 64), (16, 32, 64), 5, 2, False, False, True),
+                (1536, 8192, (16, 256, 64), (16, 32, 64), 5, 1, False, False, True),
+                (8192, 1 << 30, (48, 256, 128), (48, 32, 128), 2, 1, True, False, False),
+            ],
+            "w2": [
+                (2, 160, (16, 256, 128), (16, 64, 64), 2, 1, True, False, True),
+                (160, 384, (8, 256, 32), (8, 64, 32), 4, 1, False, False, False),
+                (384, 1536, (16, 256, 128), (16, 64, 128), 2, 1, True, True, True),
+                (1536, 8192, (48, 256, 64), (48, 32, 64), 4, 1, False, False, False),
+                (8192, 1 << 30, (64, 256, 128), (64, 32, 128), 2, 1, True, False, False),
+            ],
+        }
+        for name in ("w13", "w2"):
+            orig = humming_experts.tunings[name]
+            if not orig:
+                continue
+            prefix = [b for b in orig if b[1] <= 2]
+            template = orig[-1][2]
+            humming_experts.tunings[name] = _build_moe_tuning_table(
+                template, prefix, mxfp8_specs[name]
+            )
+            changed = True
     if nvfp4 and (not is_w4a4) and tune_w4a16:
         for name in ("w13", "w2"):
             for lo, hi, kc in humming_experts.tunings[name]:
                 if lo >= 1 and hi <= 512:
-                    kc["block_shape"] = (8, 256, 64)
-                    kc["warp_shape"] = (8, 64, 64)
+                    kc["block_shape"] = [8, 256, 64]
+                    kc["warp_shape"] = [8, 64, 64]
                     kc["num_stages"] = 4
                     kc["use_stream_k"] = False
                     changed = True

@@ -104,11 +104,15 @@ Three optimized single-Spark variants layer [mods/inkling2-perf-opt](../mods/ink
 on top of the DFlash2 recipe:
 
 - [Inkling 2 Mini DFlash2 Lossless](inkling-2-mini-dflash2-lossless.yaml):
-  quantizes only the DFlash2 draft model at load time (`NVFP4` draft `lm_head` +
-  `MXFP8` 5-layer draft backbone), keeping the target model and target `lm_head`
-  untouched (**4/4 bitwise-identical greedy hashes** with the baseline DFlash2
-  recipe; **+5.9%** coding decode, **+6.5%** sampled reasoning, **+9.2%** decode
-  at 41K context).
+  zero extra target quantization—leaves target BF16 dense projections, target
+  BF16 `lm_head`, and target NVFP4/MXFP8 expert weights un-requantized, while
+  quantizing only the DFlash2 drafter (`NVFP4` draft `lm_head` + `MXFP8`
+  5-layer backbone) and running the 4 MXFP8 coda MoE layers on Humming `W8A16`
+  with GB10 cold-DRAM tile tuning across NVFP4 W4A4 MoE, MXFP8 Coda MoE, and
+  DFlash2 draft kernels (plus the `valid_shape_m` routed-row fix for multi-request
+  decode and prefill). Pass `-e INKLING2_OPT_MOE="" -e INKLING2_OPT_W4A4_TUNE=""`
+  to fall back to the original Triton-coda / untuned target baseline for bitwise
+  greedy hash matching.
 - [Inkling 2 Mini DFlash2 MXFP8](inkling-2-mini-dflash2-mxfp8.yaml): highest
   greedy coding and 41K long-context decode throughput with 8-bit target dense
   fidelity. Adds Humming `MXFP8` on the four coda MoE layers with cached W4A4
