@@ -19,10 +19,11 @@ All 17 configurations (`baseline_humming_dflash2` plus Phase 1 `exp1`–`exp7` a
 - **Concurrency (`4-req` / `8-req`):** 4 and 8 concurrent requests, 256 output tokens each, `temperature=0.6`, `reasoning_effort="none"`.
 - **Prefill (`PF 32K`):** Warmed prefill on fresh unique-nonce ~32.5K-token prompts (2 measured repeats after 1 warmup).
 - **Long-context decode (`Dec 41K`):** ~41K-token cold prompt followed by 256 output tokens at `temperature=0`.
+- **Speculative acceptance (`Spec Acc %`):** Draft token acceptance rate (the percentage of the 7 DFlash2 draft tokens that pass target verification per step, i.e., speculative decoding draft pass rate) — **not** model task accuracy. See [Section 5](#5-quality--functional-verification) for model quality and functional pass rates.
 
 ### Phase 1 Sweep (`baseline` + `exp1`–`exp7`)
 
-| Configuration | Coding (tok/s) | Mean Step (ms) | Acc % | TTFT (ms) | Sampled (tok/s) | 4-req (tok/s) | 8-req (tok/s) | PF 32K (tok/s) | Dec 41K (tok/s) | 41K Step | KV Capacity (tok) | Greedy Hash Match vs. Baseline |
+| Configuration | Coding (tok/s) | Mean Step (ms) | Spec Acc % (Draft Pass Rate) | TTFT (ms) | Sampled (tok/s) | 4-req (tok/s) | 8-req (tok/s) | PF 32K (tok/s) | Dec 41K (tok/s) | 41K Step | KV Capacity (tok) | Greedy Hash Match vs. Baseline |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `baseline_humming_dflash2` | 55.77 | 59.0 | 34.3% | 217.5 | 50.91 | 107.91 | 178.35 | 2,850.5 | 47.03 | 64.3 ms | 1,450,299 | 4/4 (ref) |
 | `exp1_fp8_kv` | 60.26 | 58.2 | 36.8% | 231.2 | 57.50 | 102.93 | 166.18 | 2,666.0 | 46.24 | 61.8 ms | **2,282,491** | 0/4 (det) |
@@ -35,7 +36,7 @@ All 17 configurations (`baseline_humming_dflash2` plus Phase 1 `exp1`–`exp7` a
 
 ### Phase 2 Profile-Guided Sweep (`exp8`–`exp16`)
 
-| Configuration | Coding (tok/s) | Mean Step (ms) | Acc % | TTFT (ms) | Sampled (tok/s) | 4-req (tok/s) | 8-req (tok/s) | PF 32K (tok/s) | Dec 41K (tok/s) | 41K Step | KV Capacity (tok) | Quality Verification |
+| Configuration | Coding (tok/s) | Mean Step (ms) | Spec Acc % (Draft Pass Rate) | TTFT (ms) | Sampled (tok/s) | 4-req (tok/s) | 8-req (tok/s) | PF 32K (tok/s) | Dec 41K (tok/s) | 41K Step | KV Capacity (tok) | Quality Verification (Pass Rate) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `exp8_lossless_v2` | 55.11 | 54.6 | 31.4% | 202.9 | 58.14 | 101.31 | 150.28 | 3,138.5 | 42.80 | 62.3 ms | 1,462,923 | Math / Tool / 30K+94K 3/3 |
 | `exp9_mxfp8_w4a16_tuned` | 68.10 | 48.0 | 33.7% | 197.3 | 66.01 | 127.97 | 178.08 | 2,854.1 | 57.91 | 53.7 ms | 1,456,099 | Math / Tool / 30K+94K 3/3 |
@@ -110,7 +111,7 @@ Key profile takeaways that drove Phase 2:
 | `exp3_moe_w4a16_sk` | `INKLING2_OPT_MOE=w4a16_sk` | BF16 activations raised coding acceptance `34.3% → 39.1%`, but Stream-K BF16 atomics broke greedy determinism and W4A16 regressed 8-req throughput (`165.5` vs. `178.4 tok/s`). |
 | `exp4_lossless_stack` | `INKLING2_OPT_MOE=mxfp8_only`, draft quant, sparse CG | Keeps deterministic W4A4 on NVFP4 layers with cached alignment, switches the 4 MXFP8 coda layers to Humming MXFP8 W8A16, and trims graph memory −21%. Lifts 32K prefill **+10.6%** (`3,154 tok/s`). |
 | `exp5_target_dense_mxfp8` | `exp4` + `INKLING2_OPT_TARGET_DENSE=mxfp8` | Online block-32 MXFP8 W8A16 on target `qkvr` + `wo_ud` (BF16 target `lm_head`). Coding `70.88 tok/s` (+27.1%), sampled `60.42 tok/s` (+18.7%). |
-| `exp6_mxfp8_all` | `exp4` + `INKLING2_OPT_TARGET_DENSE=mxfp8_all` | **Best greedy coding & 41K decode config (MXFP8 recipe).** Also quantizes target `lm_head` to MXFP8 W8A16: **73.40 tok/s** coding (+31.6%, `36.9%` acc), **68.41 tok/s** sampled (+34.4%), **126.1 / 191.1 tok/s** 4/8-req, **60.11 tok/s** @ 41K. |
+| `exp6_mxfp8_all` | `exp4` + `INKLING2_OPT_TARGET_DENSE=mxfp8_all` | **Best greedy coding & 41K decode config (MXFP8 recipe).** Also quantizes target `lm_head` to MXFP8 W8A16: **73.40 tok/s** coding (+31.6%, `36.9%` draft acc), **68.41 tok/s** sampled (+34.4%), **126.1 / 191.1 tok/s** 4/8-req, **60.11 tok/s** @ 41K. |
 | `exp7_mxfp8_all_b4096` | `exp6` + `--max-num-batched-tokens 4096` | Peak 32K prefill (**3,335.5 tok/s**, +17.0% vs. baseline) and 4/4 hashes vs. `exp6`, at the cost of KV capacity (`1.45M → 1.11M`) and 8-req (`182.0 tok/s`). |
 | `exp8_lossless_v2` | `exp4` + `INKLING2_OPT_DFLASH_BACKBONE=nvfp4` + `INKLING2_OPT_DFLASH_CONV=1` + `INKLING2_OPT_W4A4_TUNE=1` | Quantizing the 5-layer DFlash2 draft backbone to NVFP4 dropped acceptance (`31.4%` coding, `23.8%` @ 41K) and hurt 8-req (`150.3 tok/s`). Proved DFlash2 backbone should stay MXFP8. |
 | `exp9_mxfp8_w4a16_tuned` | `mxfp8_all` + `INKLING2_OPT_MOE=w4a16` + `INKLING2_OPT_W4A16_TUNE=1` + `DFLASH_BACKBONE=nvfp4` | GB10-tuned W4A16 matched W4A4 step time (`48.0 ms/step`), lifting 4-req to `128.0 tok/s`, but regressed prefill (`2,854 tok/s`) and 8-req (`178.1 tok/s`). |
@@ -164,12 +165,12 @@ Measured directly on GB10 inside `vllm/vllm-openai:inkling-2-mini`:
 
 ## 5. Quality & Functional Verification
 
-| Profile | Math (`17*23+19=410`) | Tool Calling (`get_weather`) | 3-Needle @ 30K | 3-Needle @ 94K | Notes |
-| --- | --- | --- | --- | --- | --- |
-| `exp2` (`lossless`) | PASS | PASS | 3/3 | 3/3 | **4/4 bitwise-identical greedy hashes** vs. baseline (`exp8` lossless also confirmed `max_tokens=3072` truncation explains the earlier Python length limit) |
-| `exp6` (`mxfp8`) | PASS (`410`) | PASS | 3/3 (`13.3 s`) | 3/3 (`42.4 s`) | Highest greedy coding acceptance (`36.9%`, above baseline `34.3%`) |
-| `exp14` (`nvfp4`) | PASS (`410`) | PASS | 3/3 (`14.0 s`) | 3/3 (`41.2 s`) | Also passed executable Python unittest check (`PASS=True`); ~6-point lower greedy coding acceptance (`30.3%`) due to 4-bit target quantization, with strong sampled reasoning acceptance (`30.9%`) |
-| `exp12` (`w4a16_tuned`) | PASS | PASS | 3/3 | **FAIL (0/3)** | Degenerated into repetition at 94K context; excluded from recipes |
+| Profile | Math (`17*23+19=410`) | Tool Calling (`get_weather`) | 3-Needle @ 30K | 3-Needle @ 94K | Pass Rate | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `exp2` (`lossless`) | PASS | PASS | 3/3 | 3/3 | **4/4 (100%)** | **4/4 bitwise-identical greedy hashes** vs. baseline (`exp8` lossless also confirmed `max_tokens=3072` truncation explains the earlier Python length limit) |
+| `exp6` (`mxfp8`) | PASS (`410`) | PASS | 3/3 (`13.3 s`) | 3/3 (`42.4 s`) | **4/4 (100%)** | Highest greedy coding draft acceptance (`36.9%`, above baseline `34.3%`) |
+| `exp14` (`nvfp4`) | PASS (`410`) | PASS | 3/3 (`14.0 s`) | 3/3 (`41.2 s`) | **4/4 (100%)** | Also passed executable Python unittest check (`PASS=True`); ~6-point lower greedy coding draft acceptance (`30.3%`) due to 4-bit target quantization, with strong sampled reasoning draft acceptance (`30.9%`) |
+| `exp12` (`w4a16_tuned`) | PASS | PASS | 3/3 | **FAIL (0/3)** | **3/4 (75%)** | Degenerated into repetition at 94K context; excluded from recipes |
 
 ---
 
