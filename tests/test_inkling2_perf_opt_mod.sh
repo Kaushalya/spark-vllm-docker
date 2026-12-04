@@ -59,9 +59,28 @@ fixtures = {
             else HummingExperts(weights, self.shapes, self.nvfp4)
         )
 
+    def _gemm(self, quantized, name: str, tiles, plan, projection: int):
+        if self.humming_nvfp4:
+            assert isinstance(self.humming, HummingNVFP4Experts)
+            return self.humming.bmm(quantized, name, tiles, plan)
+        return None
+
     def forward(self):
         if self.sm100 or self.sm120:
             src2dst, gammas, rows, tiles = routing
+            gate_up = self._gemm(quantized, "w13", tiles, plan, 0)
+            m = plan.max_ctas
+            activated = swiglu_quantize(
+                gate_up,
+                gammas,
+                self.gate_cap,
+                self.up_cap,
+                (rows, tiles[2 * m + 2 :], tiles[:m]),
+                plan.tile,
+                *self.scales("w2"),
+            )
+            del gate_up
+            down = self._gemm(activated, "w2", tiles, plan, 1)
 
 class Inkling2MoE:
     def forward(self):
@@ -69,14 +88,23 @@ class Inkling2MoE:
             return None
 """,
     "models/inkling2/nvidia/ops/moe_humming.py": """class HummingNVFP4Experts:
-    def bmm(self, name, ids, rows):
+    def bmm(
+        self,
+        quantized: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+        name: str,
+        tiles: torch.Tensor,
+        plan: ExpertPlan,
+    ) -> torch.Tensor:
         sorted_ids, expert_ids, count = moe_align_block_size(
             ids,
             self._block_m(name, rows),
             self.num_experts,
             ignore_invalid_experts=True,
         )[:3]
-        return sorted_ids, expert_ids, count
+        return humming_forward(
+            config,
+            valid_shape_m=rows,
+        )
 """,
     "v1/worker/gpu/spec_decode/dflash/utils.py": """def load_dflash_model(target_model, vllm_config):
     dflash_model = None

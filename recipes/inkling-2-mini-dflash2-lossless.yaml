@@ -1,9 +1,9 @@
-# Inkling 2 Mini with quantized DFlash2 drafter on one DGX Spark (100% target-lossless).
-# Quantizes only the draft model's lm_head (NVFP4) and 5-layer backbone (MXFP8)
-# via Humming at startup while leaving the target model and target lm_head untouched.
+# Inkling 2 Mini with GB10-tuned Humming kernels and quantized DFlash2 drafter (zero extra target quantization).
+# Leaves target BF16 dense projections, target BF16 lm_head, and target NVFP4/MXFP8 expert weights un-requantized;
+# runs the 4 MXFP8 coda MoE layers on Humming W8A16 alongside GB10-tuned W4A4/W8A16 MoE and DFlash2 draft kernels.
 recipe_version: "1"
 name: Inkling 2 Mini DFlash2 Lossless
-description: Serve Inkling 2 Mini with Humming NVFP4 experts and a Humming-quantized DFlash2 drafter (100% target-lossless) on one DGX Spark
+description: Serve Inkling 2 Mini with GB10-tuned Humming NVFP4/MXFP8 experts (zero extra target quantization) and a Humming-quantized DFlash2 drafter on one DGX Spark
 
 model: thinkingmachines/Inkling-2-Mini
 container: vllm/vllm-openai@sha256:c2dc759f5984f69c1e2418c6af7c26eb756f5ed2a8934c768ae1253645d1449e
@@ -15,6 +15,9 @@ mods:
   - mods/inkling2-perf-opt
 
 env:
+  INKLING2_OPT_MOE: "mxfp8_only"
+  INKLING2_OPT_W4A4_TUNE: "1"
+  INKLING2_OPT_MXFP8_MOE_TUNE: "1"
   INKLING2_OPT_DFLASH_LMHEAD: "nvfp4"
   INKLING2_OPT_DFLASH_BACKBONE: "mxfp8"
 

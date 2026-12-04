@@ -1289,6 +1289,9 @@ test_readme_inkling_2_mini_dflash2_lossless() {
     launch_cmd=$(extract_launch_cmd "$output")
     if echo "$launch_cmd" | grep -qF -- "--apply-mod mods/inkling2-dflash2" \
         && echo "$launch_cmd" | grep -qF -- "--apply-mod mods/inkling2-perf-opt" \
+        && echo "$launch_cmd" | grep -qF -- "-e INKLING2_OPT_MOE=mxfp8_only" \
+        && echo "$launch_cmd" | grep -qF -- "-e INKLING2_OPT_W4A4_TUNE=1" \
+        && echo "$launch_cmd" | grep -qF -- "-e INKLING2_OPT_MXFP8_MOE_TUNE=1" \
         && echo "$launch_cmd" | grep -qF -- "-e INKLING2_OPT_DFLASH_LMHEAD=nvfp4" \
         && echo "$launch_cmd" | grep -qF -- "-e INKLING2_OPT_DFLASH_BACKBONE=mxfp8"; then
         log_pass "README match: $recipe_name applies adapter, perf-opt mod, and lossless draft quant env"
